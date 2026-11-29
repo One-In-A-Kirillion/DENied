@@ -9,6 +9,9 @@ TIME_FOR_VERIFY = 5
 ALERT_DURATION = 30
 COOLDOWN_DURATION = 60
 
+# TODO: add flush if needed
+# TODO: fix RFID bc right now there are two competing systems
+
 class AlarmSystem:
     def __init__(self):
         self.events = SimpleQueue()
@@ -27,8 +30,8 @@ class AlarmSystem:
             on_trip=self._make_event_listener(Event.TRIP)
         )
         self.clock = Clock(
-            on_day=self._make_event_listener(Event.DAY),
-            on_night=self._make_event_listener(Event.NIGHT)
+            on_start=self._make_event_listener(Event.SCHEDULED_ARM),
+            on_end=self._make_event_listener(Event.SCHEDULED_DISARM)
         )
 
         # outputs
@@ -47,18 +50,21 @@ class AlarmSystem:
         Thread(target=self._rfid_thread, daemon=True).start()
 
     def get_event(self, timeout):
-        event = self.events.get(timeout == 0, timeout)
+        event = self.events.get(block=(timeout != 0), timeout=timeout)
 
         match event:
             case Event.SCHEDULED_ARM:
-                self.want_armed = True
+                self.should_arm = True
             case Event.SCHEDULED_DISARM:
-                self.want_armed = False
+                self.should_arm = False
+            case Event.RFID_SCAN:
+                self.should_arm = (self.state == State.DISARMED)
 
         return event
 
+    # resume the latest requested arming state
     def idle_state(self):
-        return State.ARMED if self.want_armed else State.DISARMED
+        return State.ARMED if self.should_arm else State.DISARMED
 
     def _rfid_thread(self):
         while True:
@@ -76,13 +82,7 @@ class AlarmSystem:
         except Empty:
             return Event.TIMEOUT
 
-    # removes all events from the queue (for state transitions)
-    def clear_events(self):
-        while True:
-            try:
-                self.get_event(0)
-            except Empty:
-                return
+
 
     # main loop
     # though there appears to be no wait here, the handler function will
@@ -97,7 +97,7 @@ class AlarmSystem:
             self.state = next_state
 
     def do_disarmed(self):
-        self.clear_events()
+        
 
         while True:
             event = self.wait_for_event()
@@ -105,11 +105,10 @@ class AlarmSystem:
                 case Event.SCHEDULED_ARM:
                     return State.ARMED
                 case Event.RFID_SCAN:
-                    self.want_armed = True
                     return State.ARMED
 
     def do_armed(self):
-        self.clear_events()
+        
 
         self.thermal.activate()
 
@@ -120,7 +119,6 @@ class AlarmSystem:
                     case Event.SCHEDULED_DISARM:
                         return State.DISARMED
                     case Event.RFID_SCAN:
-                        self.want_armed = False
                         return State.DISARMED
                     case Event.TRIP:
                         return State.VERIFYING
@@ -129,7 +127,7 @@ class AlarmSystem:
             self.thermal.deactivate()
 
     def do_verifying(self):
-        self.clear_events()
+        
         end_time = time.monotonic() + TIME_FOR_VERIFY
 
         try:
@@ -142,7 +140,6 @@ class AlarmSystem:
                 event = self.wait_for_event(remaining)
                 match event:
                     case Event.RFID_SCAN:
-                        self.want_armed = False
                         return State.DISARMED
                     case Event.CLEAR:
                         return self.idle_state()
@@ -154,12 +151,13 @@ class AlarmSystem:
             self.camera.deactivate()
 
     def do_alert(self):
-        self.clear_events()
+        
+
+        self.alert.on()
         end_time = time.monotonic() + ALERT_DURATION
 
         try:
             image = self.camera.last_image()
-            self.alert.on()
             self.notifier.send("Intruder detected", image)
 
             while True:
@@ -171,7 +169,6 @@ class AlarmSystem:
                 event = self.wait_for_event(remaining)
                 match event:
                     case Event.RFID_SCAN:
-                        self.want_armed = False
                         return State.DISARMED
                     case Event.TIMEOUT:
                         return State.COOLDOWN
@@ -179,7 +176,7 @@ class AlarmSystem:
             self.alert.off()
 
     def do_cooldown(self):
-        self.clear_events()
+        
         end_time = time.monotonic() + COOLDOWN_DURATION
 
         while True:
@@ -192,7 +189,6 @@ class AlarmSystem:
 
             match event:
                 case Event.RFID_SCAN:
-                    self.want_armed = False
                     return State.DISARMED
                 case Event.TIMEOUT:
                     return self.idle_state()
