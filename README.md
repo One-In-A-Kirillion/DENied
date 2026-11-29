@@ -16,4 +16,6 @@ the repo and figure out what needs to be done
     - constructor: event queue and startup state
     - wait_event(timeout) to wait until an event is received
         for a certain amount of time (ie. multiple control events needed)
+    - clear_events to empty queue on state change
+    - get_event as wrapper to determine if event
     
