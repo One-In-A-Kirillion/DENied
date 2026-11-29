@@ -322,7 +322,7 @@ class Thermal:
 
     def interrupt_flag(self):
         """True if the sensor has an interrupt on record that hasn't been cleared yet."""
-        return bool(self.bus.read_byte_data(self.addr, REG_STATUS) & 0x04)
+        return bool(self.bus.read_byte_data(self.addr, REG_STATUS) & 0x02)
 
     def clear_interrupt(self):
         """
