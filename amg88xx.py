@@ -1,7 +1,7 @@
 # =============================================================================
 # amg88xx.py  --  THE "DRIVER" (MODULE) FILE FOR THE AMG8833 THERMAL SENSOR
 # =============================================================================
-#hi
+#
 #
 # WHAT THIS FILE IS
 #   Think of it as a translator. The sensor chip only understands numbered
