@@ -2,7 +2,6 @@ from queue import Empty, SimpleQueue
 import time
 
 from states import State, Event
-from threading import Thread
 from rfid import RFIDReader
 from Thermal import Thermal
 
@@ -11,7 +10,6 @@ ALERT_DURATION = 30
 COOLDOWN_DURATION = 60
 
 # TODO: add flush if needed
-# TODO: fix RFID bc right now there are two competing systems
 
 class AlarmSystem:
     def __init__(self):
@@ -20,8 +18,8 @@ class AlarmSystem:
         self.should_arm = False
         
         # inputs
-        self.rfid = RFID(
-            on_scan=self._make_event_listener(Event.RFID_SCAN)
+        self.rfid = RFIDReader(
+            on_scanned=self._make_event_listener(Event.RFID_SCAN)
         )
         self.camera = Camera(
             on_confirm=self._make_event_listener(Event.CONFIRM),
@@ -48,8 +46,6 @@ class AlarmSystem:
             State.COOLDOWN:     self.do_cooldown
         }
 
-        Thread(target=self._rfid_thread, daemon=True).start()
-
     def get_event(self, timeout):
         event = self.events.get(block=(timeout != 0), timeout=timeout)
 
@@ -66,12 +62,6 @@ class AlarmSystem:
     # resume the latest requested arming state
     def idle_state(self):
         return State.ARMED if self.should_arm else State.DISARMED
-
-    def _rfid_thread(self):
-        while True:
-            uid = self.rfid.read_blocking()
-            if uid in self.authorized_uids:
-                self.events.put(Event.RFID_SCAN)
 
     # helper function to provide components with consistent way of creating events
     def _make_event_listener(self, event):
