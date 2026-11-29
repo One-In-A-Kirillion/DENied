@@ -14,7 +14,7 @@ class State(Enum):
 class Event(Enum):
     DAY = 1
     NIGHT = 2
-    RFID = 3
+    RFID_SCANNED = 3
     TRIP = 4
     CONFIRM = 5
     CLEAR = 6

@@ -1,19 +1,42 @@
-from queue import SimpleQueue
-from amg88xx import AMG88XX
-from states import State
+from queue import Empty, SimpleQueue
+
+from states import State, Event
 
 class AlarmSystem:
     def __init__(self):
-        self.queue = SimpleQueue()
+        self.events = SimpleQueue()
         self.state = State.DISARMED
+        
+        # all the components: inputs first, then outputs (which are tied together)
+        self.rfid = RFID(
+            on_scan=self._notifier(Event.RFID_SCANNED)
+        )
+        self.camera = Camera(
+            on_confirm=self._notifier(Event.CONFIRM),
+            on_clear=self._notifier(Event.CLEAR)
+        )
+        self.thermal = Thermal(
+            on_trip=self._notifier(Event.TRIP)
+        )
+        self.clock = Clock(
+            on_day=self._notifier(Event.DAY),
+            on_night=self._notifier(Event.NIGHT)
+        )
 
-        make_notifier = lambda x: 
-        # all the components
-        self.rfid = RFID()
-        self.thermal = AMG88XX()
         self.alert = AlertOutput()
-        self.clock = Clock()
 
-        self.camera = Camera()
+        self.handlers = {
+            State.DISARMED: self.disarm,
+            State.ARMED:    self.arm,
+            
+        }
 
-    def wait_event(timeout)
+    # helper function to provide components with consistent way of creating events
+    def _notifier(self, event):
+        return lambda *_: self.events.put(event)
+
+    def wait_event(self, timeout=None):
+        try:
+            return self.events.get(timeout=timeout)
+        except Empty:
+            return Event.TIMEOUT
