@@ -9,4 +9,9 @@ the repo and figure out what needs to be done
 
 
 1. make states.py with the enums
+    - State: Disarmed, Armed, Verifying, Cooldown, Alert
+    - Event: Night, Day, RFID, Trip, Confirmed, Cleared, Timeout
 
+2. making the AlarmSystem
+    - constructor: event queue and startup state
+    - wait_event(timeout)
