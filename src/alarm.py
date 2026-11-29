@@ -1,6 +1,8 @@
 from queue import Empty, SimpleQueue
 
 from states import State, Event
+from threading import Thread
+from rfid import RFIDReader
 
 class AlarmSystem:
     def __init__(self):
@@ -24,12 +26,20 @@ class AlarmSystem:
         )
 
         self.alert = AlertOutput()
-
         self.handlers = {
             State.DISARMED: self.disarm,
             State.ARMED:    self.arm,
             
         }
+
+        Thread(target=self._rfid_thread, daemon=True).start()
+
+
+    def _rfid_thread(self):
+        while True:
+            uid = self.rfid.read_blocking()
+            if uid in self.authorized_uids:
+                self.queue.put(Event.RFID_SCANNED)
 
     # helper function to provide components with consistent way of creating events
     def _notifier(self, event):
@@ -40,3 +50,5 @@ class AlarmSystem:
             return self.events.get(timeout=timeout)
         except Empty:
             return Event.TIMEOUT
+
+    def wait_event(timeout)

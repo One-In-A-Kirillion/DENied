@@ -1,10 +1,15 @@
 """RC522 RFID reader for the Raspberry Pi."""
 
+import argparse
 import time
 
 
+DEFAULT_IRQ_PIN = 18
+DEFAULT_RESET_PIN = 25
+
+
 class RFIDReader:
-    def __init__(self, irq_pin=18, reset_pin=25):
+    def __init__(self, irq_pin=DEFAULT_IRQ_PIN, reset_pin=DEFAULT_RESET_PIN):
         from RPi import GPIO
         from pirc522 import RFID
 
@@ -47,3 +52,25 @@ class RFIDReader:
             print("This card needs a pirc522 version with read_id().", flush=True)
             return None
         return bytes(uid[:4])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Print UIDs from an RC522 reader.")
+    parser.add_argument("--irq-pin", type=int, default=DEFAULT_IRQ_PIN, help="BCM GPIO")
+    parser.add_argument("--reset-pin", type=int, default=DEFAULT_RESET_PIN, help="BCM GPIO")
+    args = parser.parse_args()
+
+    reader = RFIDReader(irq_pin=args.irq_pin, reset_pin=args.reset_pin)
+    try:
+        print("Waiting for a card. Press Ctrl+C to stop.", flush=True)
+        while True:
+            uid = reader.read_blocking()
+            print(f"Card UID: {uid.hex(' ').upper()}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        reader.cleanup()
+
+
+if __name__ == "__main__":
+    main()
