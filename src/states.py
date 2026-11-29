@@ -5,8 +5,8 @@ class State(Enum):
     DISARMED = 1
     ARMED = 2
     VERIFYING = 3
-    COOLDOWN = 4
-    ALERT = 5
+    ALERT = 4
+    COOLDOWN = 5
 
 
 # all possible events that can happen to the system
