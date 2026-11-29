@@ -26,6 +26,7 @@ class AlarmSystem:
         )
 
         self.alert = AlertOutput()
+
         self.handlers = {
             State.DISARMED: self.disarm,
             State.ARMED:    self.arm,
@@ -50,5 +51,3 @@ class AlarmSystem:
             return self.events.get(timeout=timeout)
         except Empty:
             return Event.TIMEOUT
-
-    def wait_event(timeout)
