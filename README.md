@@ -14,4 +14,6 @@ the repo and figure out what needs to be done
 
 2. making the AlarmSystem
     - constructor: event queue and startup state
-    - wait_event(timeout)
+    - wait_event(timeout) to wait until an event is received
+        for a certain amount of time (ie. multiple control events needed)
+    

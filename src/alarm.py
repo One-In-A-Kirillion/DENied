@@ -28,9 +28,11 @@ class AlarmSystem:
         self.alert = AlertOutput()
 
         self.handlers = {
-            State.DISARMED: self.disarm,
-            State.ARMED:    self.arm,
-            
+            State.DISARMED:     self.disarm,
+            State.ARMED:        self.arm,
+            State.VERIFYING:    self.verify,
+            State.ALERT:        self.alert,
+            State.COOLDOWN:     self.cooldown
         }
 
         Thread(target=self._rfid_thread, daemon=True).start()
@@ -40,14 +42,22 @@ class AlarmSystem:
         while True:
             uid = self.rfid.read_blocking()
             if uid in self.authorized_uids:
-                self.queue.put(Event.RFID_SCANNED)
+                self.events.put(Event.RFID_SCANNED)
 
     # helper function to provide components with consistent way of creating events
     def _notifier(self, event):
         return lambda *_: self.events.put(event)
 
-    def wait_event(self, timeout=None):
+    def wait_for_event(self, timeout=None):
         try:
             return self.events.get(timeout=timeout)
         except Empty:
             return Event.TIMEOUT
+
+    # removes all events from the queue (for state transitions)
+    def clear_queue(self):
+        while True:
+            try:
+                self.events.get_nowait()
+            except Empty:
+                return

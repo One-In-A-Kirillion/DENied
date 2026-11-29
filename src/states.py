@@ -19,3 +19,5 @@ class Event(Enum):
     CONFIRM = 5
     CLEAR = 6
     TIMEOUT = 7
+    DEVICE_ADDED = 8
+    DEVICE_REMOVED = 9
