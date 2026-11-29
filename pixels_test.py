@@ -1,5 +1,5 @@
 # =============================================================================
-# pixels_test.py  --  THE "RUN THIS ONE" FILE (needs amg88xx.py in the same folder)
+# pixels_test.py  --  THE "RUN THIS ONE" FILE (needs Thermal.py in the same folder)
 # =============================================================================
 #hi
 #
@@ -42,7 +42,7 @@
 import time
 from collections import deque
 
-from amg88xx import AMG88XX
+from Thermal import Thermal
 
 
 # =============================================================================
@@ -66,7 +66,7 @@ SENSOR_ADDRESS = 0x69
 FRAMES_PER_SECOND = 10
 
 # The Pi's GPIO number for the INT wire. 3 = pin 5. If you move the INT wire
-# to another pin, put that pin's GPIO number here (and in amg88xx.py if you
+# to another pin, put that pin's GPIO number here (and in Thermal.py if you
 # also want the default changed there).
 INT_GPIO_PIN = 3
 
@@ -132,7 +132,7 @@ TRIGGER_MARGIN_C = 3.0
 
 # The "too cold" limit, in deg C. 0.0 = never trigger on cold things.
 # Set e.g. 10.0 if you also want to trigger for something cold (ice, a cold
-# drink). Keep it at 0.0 or above (see the note in amg88xx.py).
+# drink). Keep it at 0.0 or above (see the note in Thermal.py).
 TRIGGER_LOWER_LIMIT_C = 0.0
 
 # Safety margin that stops the INT wire flickering when a pixel sits right at
@@ -417,7 +417,7 @@ def run_int_pin_test(sensor):
 
 
 def main():
-    sensor = AMG88XX(bus=I2C_BUS, addr=SENSOR_ADDRESS,
+    sensor = Thermal(bus=I2C_BUS, addr=SENSOR_ADDRESS,
                      fps=FRAMES_PER_SECOND, int_gpio=INT_GPIO_PIN)
     time.sleep(0.1)  # let sensor boot up
     print("-- AMG8833 motion monitor (Raspberry Pi 4, stays on, INT-driven) --")
