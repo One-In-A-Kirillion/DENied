@@ -4,7 +4,7 @@ import time
 from notif import Notifier
 from states import State, Event
 from rfid import RFIDReader
-from Thermal import Thermal
+from thermal import Thermal
 from camera import Camera
 from clock import Clock 
 
