@@ -1,6 +1,6 @@
 import subprocess
 
-from gpiozero import MotionSensor, LED
+from gpiozero import LED
 from pathlib import Path
 
 from src.alarm import AlarmSystem
@@ -9,8 +9,6 @@ from states import State
 # ===== PARAMETER DECLARATION =====
 audio_file = Path(__file__).parent / "intruder.mp3"
 
-# Initialize PIR sensor on GPIO 17
-pir = MotionSensor(17)
 
 RED = LED(5)    #red
 BLU = LED(6)    #blue
@@ -20,10 +18,6 @@ WHI = LED(26)   #white
 # ===== END PARAMETER DECLARATION =====
 
 
-
-# ===== THE CODE =====
-print("PIR program started!")
-print("Monitoring GPIO 17...")
 
 audio_process = None
 prev_state = AlarmSystem.State
