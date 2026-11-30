@@ -19,6 +19,8 @@ Optional environment variables:
 
 To test on its own: python3 notif.py
 """
+# pip install requests is needed for this to work
+
 
 import os
 import threading
@@ -43,14 +45,21 @@ class Notifier:
         self.dashboard_url = dashboard_url or os.environ.get("DASHBOARD_URL")
 
         # The dashboard can read this to show recent notifications.
-        # Each entry: {"time": epoch seconds, "title": str, "ok": bool, "had_image": bool}
+        # Each entry: {"time": epoch seconds, "title": str, "message": str, "ok": bool, "had_image": bool}
         self.history = deque(maxlen=HISTORY_SIZE)
+
+        # The most recent photo sent (JPEG bytes) and when, for the dashboard.
+        self.last_image = None
+        self.last_image_time = None
 
         if self.topic == DEFAULT_TOPIC:
             print("Notifier: using the placeholder topic. Set NTFY_TOPIC to a long random string.")
 
     def send(self, message, image=None, title="DENied Alarm", priority="urgent"):
         """Queue a notification and return immediately."""
+        if image:
+            self.last_image = image
+            self.last_image_time = time.time()
         threading.Thread(
             target=self._deliver,
             args=(message, image, title, priority),
@@ -98,6 +107,7 @@ class Notifier:
         self.history.append({
             "time": time.time(),
             "title": title,
+            "message": message,
             "ok": ok,
             "had_image": image is not None,
         })
