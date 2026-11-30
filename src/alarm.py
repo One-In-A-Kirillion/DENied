@@ -6,7 +6,7 @@ from states import State, Event
 from rfid import RFIDReader
 from Thermal import Thermal
 from camera import Camera
-from clock import Clock
+from clock import Clock 
 
 TIME_FOR_VERIFY = 5
 ALERT_DURATION = 30
