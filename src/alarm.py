@@ -1,6 +1,7 @@
 from queue import Empty, SimpleQueue
 import time
 
+from notif import Notifier
 from states import State, Event
 from rfid import RFIDReader
 from Thermal import Thermal
