@@ -13,7 +13,7 @@ from threading import Event, Lock, Thread, current_thread
 DEFAULT_IRQ_PIN = 18
 DEFAULT_RESET_PIN = 25
 # Add the bytes.fromhex(...) values for cards allowed to trigger the alarm.
-AUTHORIZED_UIDS = frozenset()
+AUTHORIZED_UIDS = frozenset({bytes.fromhex("LE VI HE LO")})  # your UID here
 REPEAT_INTERVAL = 0.75
 
 
@@ -21,12 +21,10 @@ class RFIDReader:
     """Use read_blocking() for raw UIDs, or on_scanned(uid) for authorized scans."""
 
     def __init__(self, irq_pin=DEFAULT_IRQ_PIN, reset_pin=DEFAULT_RESET_PIN, *,
-                 on_scanned=None, on_scan=None, authorized_uids=None):
+                 on_scanned=None, authorized_uids=None):
         from pirc522 import RFID as RC522
 
-        if on_scanned is not None and on_scan is not None:
-            raise ValueError("Supply only one scan callback")
-        self.on_scanned = on_scanned if on_scanned is not None else on_scan
+        self.on_scanned = on_scanned
         self.authorized_uids = frozenset(
             AUTHORIZED_UIDS if authorized_uids is None else authorized_uids
         )
@@ -85,9 +83,13 @@ class RFIDReader:
 
     def _listen(self):
         while not self._closed.is_set():
-            uid = self._next_uid()
-            if uid is not None and uid in self.authorized_uids:
-                self.on_scanned(uid)
+            try:
+                uid = self._next_uid()
+                if uid is not None and uid in self.authorized_uids:
+                    self.on_scanned(uid)
+            except Exception as err:
+                print(f"RFID: read failed ({err}). Retrying in 1 s.")
+                self._closed.wait(1.0)
 
     def cleanup(self):
         self._closed.set()
@@ -95,28 +97,3 @@ class RFIDReader:
             self._worker.join()
         with self._io_lock:
             self._resources.close()
-
-
-RFID = RFIDReader
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Print UIDs from an RC522 reader.")
-    parser.add_argument("--irq-pin", type=int, default=DEFAULT_IRQ_PIN, help="BCM GPIO")
-    parser.add_argument("--reset-pin", type=int, default=DEFAULT_RESET_PIN, help="BCM GPIO")
-    args = parser.parse_args()
-
-    reader = RFIDReader(irq_pin=args.irq_pin, reset_pin=args.reset_pin)
-    try:
-        print("Waiting for a card. Press Ctrl+C to stop.", flush=True)
-        while True:
-            uid = reader.read_blocking()
-            print(f"Card UID: {uid.hex(' ').upper()}", flush=True)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        reader.cleanup()
-
-
-if __name__ == "__main__":
-    main()
