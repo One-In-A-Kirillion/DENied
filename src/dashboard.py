@@ -231,14 +231,13 @@ def create_app(alarm):
 
     @app.post("/api/toggle")
     def toggle():
-        # Arming/disarming reuses the RFID scan event, which already means
-        # "toggle" in AlarmSystem. We only send it if it would move the alarm
-        # in the direction the page asked for, so a stale page can't flip it
-        # the wrong way.
+        # the page says which direction it wants, and we send an explicit
+        # arm/disarm event, so a stale page can't flip the alarm the wrong way
         want = (request.get_json(silent=True) or {}).get("want")
-        disarmed = alarm.state == State.DISARMED
-        if (want == "arm" and disarmed) or (want == "disarm" and not disarmed):
-            alarm.events.put(Event.RFID_SCAN)
+        if want == "arm":
+            alarm.events.put(Event.DASHBOARD_ARM)
+        elif want == "disarm":
+            alarm.events.put(Event.DASHBOARD_DISARM)
         return jsonify(state=alarm.state.name)
 
     @app.get("/photo.jpg")
@@ -293,11 +292,11 @@ def _demo():
     def fake_state_machine():
         while True:
             event = alarm.events.get()
-            if event == Event.RFID_SCAN:
+            if event == Event.RFID_ACCEPT:
                 alarm.state = State.ARMED if alarm.state == State.DISARMED else State.DISARMED
-            elif event == Event.SCHEDULED_ARM:
+            elif event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
                 alarm.state = State.ARMED
-            elif event == Event.SCHEDULED_DISARM:
+            elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
                 alarm.state = State.DISARMED
             alarm.notifier.log(f"Alarm {alarm.state.name.lower()}")
 

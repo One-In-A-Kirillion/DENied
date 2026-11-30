@@ -6,15 +6,17 @@ from gpiozero import LED, Buzzer
 
 AUDIO_FILE = Path(__file__).parent / "intruder.mp3"
 
-LED_PIN = 5
-
+ALERT_LED_PIN = 5
 BUZZER_PIN = 17
+
+OK_LED_PIN = 13
+DENY_LED_PIN = 14
 
 SPEAKER_SET = True
 
 class AlertOutput:
     def __init__(self):
-        self.led = LED(LED_PIN)
+        self.led = LED(ALERT_LED_PIN)
 
         if SPEAKER_SET:
             self.process = None
@@ -40,3 +42,16 @@ class AlertOutput:
                 self.process = None
         else:
             self.buzzer.off()
+
+class AuthOutput:
+    def __init__(self):
+        self.ok_led = LED(OK_LED_PIN)
+        self.deny_led = LED(DENY_LED_PIN)
+
+    def ok(self):
+        self.deny_led.off()
+        self.ok_led.blink(n=1)
+
+    def deny(self):
+        self.ok_led.off()
+        self.deny_led.blink(n=1)
