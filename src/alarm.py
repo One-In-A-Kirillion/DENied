@@ -89,8 +89,6 @@ class AlarmSystem:
             self.state = next_state
 
     def do_disarmed(self):
-        
-
         while True:
             event = self.wait_for_event()
             match event:
@@ -100,8 +98,6 @@ class AlarmSystem:
                     return State.ARMED
 
     def do_armed(self):
-        
-
         self.thermal.activate()
 
         try:
@@ -119,7 +115,6 @@ class AlarmSystem:
             self.thermal.deactivate()
 
     def do_verifying(self):
-        
         end_time = time.monotonic() + TIME_FOR_VERIFY
 
         try:
@@ -143,8 +138,6 @@ class AlarmSystem:
             self.camera.deactivate()
 
     def do_alert(self):
-        
-
         self.alert.on()
         end_time = time.monotonic() + ALERT_DURATION
 
@@ -168,7 +161,6 @@ class AlarmSystem:
             self.alert.off()
 
     def do_cooldown(self):
-        
         end_time = time.monotonic() + COOLDOWN_DURATION
 
         while True:
