@@ -1,7 +1,7 @@
 """Local web dashboard for the alarm.
 
     from dashboard import start_dashboard
-    start_dashboard(alarm)   # returns immediately; open http://localhost:5000
+    start_dashboard(alarm)   # returns immediately; open http://127.0.0.1:5055
     alarm.run()
 
 Set the DASHBOARD_PASSWORD environment variable to require a login (any
@@ -26,21 +26,21 @@ PAGE = """<!doctype html>
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif}
 body{max-width:760px;margin:0 auto;padding:16px}
-section{border:1px solid #8885;border-radius:10px;padding:14px;margin:14px 0}
+section{border:1px solid #8885;border-radius:0px;padding:14px;margin:14px 0}
 h2{margin:0 0 10px;font-size:1.05rem}
 #state{font-size:2rem;font-weight:700;margin-bottom:10px}
 .disarmed{color:#888}.armed{color:#2a9d4a}.verifying{color:#d98a00}.alert{color:#d33}.cooldown{color:#2f7fd3}
-button{font:inherit;padding:8px 16px;border-radius:8px;cursor:pointer}
+button{font:inherit;padding:8px 16px;border-radius:0px;cursor:pointer}
 table{width:100%;border-collapse:collapse}
 td{padding:4px 6px;border-bottom:1px solid #8883}
-img{max-width:100%;border-radius:8px}
+img{max-width:100%;border-radius:0px}
 .win{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #8883}
 .win label{display:flex;align-items:center;gap:2px}
 </style></head><body>
 <h1>DENied</h1>
 <section><h2>Alarm</h2><div id="state">...</div><button id="toggle" disabled>...</button></section>
-<section><h2>Recent notifications</h2><table id="notes"></table></section>
-<section><h2>Last photo</h2><div id="photo">No photo yet.</div></section>
+<section><h2>Recent alerts</h2><table id="notes"></table></section>
+<section><h2>Last photo</h2><div id="photo">No photo</div></section>
 <section><h2>Schedule</h2>
 <p>The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.</p>
 <div id="windows"></div>
@@ -65,7 +65,7 @@ async function refresh() {
 
     const table = $("notes");
     table.innerHTML = "";
-    if (!s.notifications.length) table.insertRow().insertCell().textContent = "None yet.";
+    if (!s.notifications.length) table.insertRow().insertCell().textContent = "None";
     s.notifications.forEach(n => {
       const row = table.insertRow();
       row.insertCell().textContent = n.time;
@@ -77,7 +77,7 @@ async function refresh() {
       shownPhoto = s.photo_time;
       $("photo").innerHTML = s.photo_time
         ? '<img src="/photo.jpg?t=' + s.photo_time + '"><div>' + s.photo_when + "</div>"
-        : "No photo yet.";
+        : "No photo";
     }
   } catch (e) {
     $("state").textContent = "OFFLINE";
@@ -128,7 +128,7 @@ $("add").onclick = () => {
 $("save").onclick = async () => {
   const r = await fetch("/api/schedule", {...JSON_POST, body: JSON.stringify(windows)});
   const data = await r.json();
-  if (r.ok) { windows = data; drawSchedule(); $("msg").textContent = "Saved."; }
+  if (r.ok) { windows = data; drawSchedule(); $("msg").textContent = "Saved"; }
   else $("msg").textContent = data.error;
 };
 
@@ -216,7 +216,7 @@ def create_app(alarm):
     return app
 
 
-def start_dashboard(alarm, host="127.0.0.1", port=5000):
+def start_dashboard(alarm, host="127.0.0.1", port=5055):
     """Serve the dashboard in a background thread and return immediately."""
     if host not in ("127.0.0.1", "localhost") and not os.environ.get("DASHBOARD_PASSWORD"):
         print("Dashboard: WARNING, reachable from other machines with no DASHBOARD_PASSWORD set")
