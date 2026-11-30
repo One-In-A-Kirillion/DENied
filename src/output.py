@@ -1,0 +1,42 @@
+from pathlib import Path
+from subprocess import Popen
+from gpiozero import LED, Buzzer
+
+# ? should it be multiple leds, an rgb led, or as it is now?
+
+AUDIO_FILE = Path(__file__).parent / "intruder.mp3"
+
+LED_PIN = 5
+
+BUZZER_PIN = 17
+
+SPEAKER_SET = True
+
+class AlertOutput:
+    def __init__(self):
+        self.led = LED(LED_PIN)
+
+        if SPEAKER_SET:
+            self.process = None
+        else:
+            self.buzzer = Buzzer(BUZZER_PIN)
+
+    def on(self):
+        self.led.blink()
+        if SPEAKER_SET:
+            if self.process is None or self.process.poll() is not None:
+                self.process = Popen(['mpg123', '-q', str(AUDIO_FILE)])
+        else:
+            self.buzzer.beep()
+
+    def off(self):
+        self.led.off()
+        if SPEAKER_SET:
+            # real point of using subprocess:
+            # let's us do these shenanigans to close the audio file
+            if self.process is not None:
+                self.process.terminate()
+                self.process.wait()
+                self.process = None
+        else:
+            self.buzzer.off()
