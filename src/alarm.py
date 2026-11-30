@@ -20,7 +20,7 @@ class AlarmSystem:
         
         # inputs
         self.rfid = RFIDReader(
-            on_scanned=self._make_event_listener(Event.RFID_SCAN)
+            on_scan=self._make_event_listener(Event.RFID_SCAN)
         )
         self.camera = Camera(
             on_confirm=self._make_event_listener(Event.CONFIRM),

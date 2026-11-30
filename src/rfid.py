@@ -6,7 +6,6 @@ Wiring (BCM): SDA=GPIO8 (CE0), SCK=GPIO11, MOSI=GPIO10, MISO=GPIO9,
 RST=GPIO25, 3.3V and GND. The IRQ pin is not used.
 """
 
-import argparse
 import time
 from threading import Event, Lock, Thread, current_thread
 
@@ -168,9 +167,11 @@ class MFRC522:
 class RFIDReader:
     """Use read_blocking() for raw UIDs, or on_scanned(uid) for authorized scans."""
 
-    def __init__(self, reset_pin=DEFAULT_RESET_PIN, *, on_scanned=None,
-                 authorized_uids=None):
-        self.on_scanned = on_scanned
+    def __init__(self, irq_pin=DEFAULT_IRQ_PIN, reset_pin=DEFAULT_RESET_PIN, *,
+                 on_scan, authorized_uids=None):
+        from pirc522 import RFID as RC522
+
+        self.on_scan = on_scan
         self.authorized_uids = frozenset(
             AUTHORIZED_UIDS if authorized_uids is None else authorized_uids
         )
@@ -181,7 +182,7 @@ class RFIDReader:
         self._last_seen = 0.0
         self._reader = MFRC522(reset_pin)
 
-        if self.on_scanned is not None:
+        if self.on_scan is not None:
             self._worker = Thread(target=self._listen, name="rfid", daemon=True)
             try:
                 self._worker.start()
@@ -218,7 +219,7 @@ class RFIDReader:
             try:
                 uid = self._next_uid()
                 if uid is not None and uid in self.authorized_uids:
-                    self.on_scanned(uid)
+                    self.on_scan(uid)
             except Exception as err:
                 print(f"RFID: read failed ({err}). Retrying in 1 s.")
                 self._closed.wait(1.0)
