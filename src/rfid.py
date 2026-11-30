@@ -11,6 +11,7 @@ from threading import Event, Lock, Thread, current_thread
 
 
 # BCM pin numbers. SPI uses bus 0, chip select 0.
+DEFAULT_IRQ_PIN = 18
 DEFAULT_RESET_PIN = 25
 # Add the bytes.fromhex(...) values for cards allowed to trigger the alarm,
 # for example: frozenset({bytes.fromhex("DE AD BE EF")})
@@ -165,7 +166,7 @@ class MFRC522:
 
 
 class RFIDReader:
-    """Use read_blocking() for raw UIDs, or on_scanned(uid) for authorized scans."""
+    """Use read_blocking() for raw UIDs, or on_scan(uid) for authorized scans."""
 
     def __init__(self, irq_pin=DEFAULT_IRQ_PIN, reset_pin=DEFAULT_RESET_PIN, *,
                  on_scan, authorized_uids=None):
