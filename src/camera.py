@@ -1,0 +1,169 @@
+"""Person detection for the alarm, using a webcam and the YOLO11n-pose model.
+
+    camera = Camera(on_confirm=..., on_clear=...)
+    camera.activate()     # returns immediately; checks in a background thread
+    camera.deactivate()   # stops checking and releases the webcam
+    camera.last_image()   # JPEG bytes of the confirmed person, or None
+
+Each activation calls at most one of on_confirm() or on_clear().
+
+To test the camera on its own: python3 src/camera.py
+"""
+
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo11n-pose.pt"
+CAMERA_INDEX = 0
+MIN_CONFIDENCE = 0.5     # how sure the model must be that it sees a person
+FRAMES_TO_CONFIRM = 2    # frames in a row with a person before confirming
+CHECK_DURATION = 4.0     # seconds; keep below TIME_FOR_VERIFY in alarm.py
+IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
+
+
+class Camera:
+    def __init__(self, on_confirm, on_clear, index=CAMERA_INDEX, model_path=MODEL_PATH):
+        from ultralytics import YOLO
+
+        self.on_confirm = on_confirm
+        self.on_clear = on_clear
+        self.index = index
+
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._image = None
+
+        if not Path(model_path).is_file():
+            raise FileNotFoundError(f"Camera: model not found at {model_path}")
+        self._model = YOLO(str(model_path))
+        # The first prediction is slow, so do it now instead of during an intrusion.
+        self._detect(np.zeros((480, 640, 3), dtype=np.uint8))
+
+        # Open the webcam once now: this fails early if it is missing, and lets
+        # macOS ask for camera permission from the main thread.
+        capture = cv2.VideoCapture(index)
+        opened = capture.isOpened()
+        capture.release()
+        if not opened:
+            raise RuntimeError(f"Camera: could not open webcam {index}")
+
+    def activate(self):
+        """Start one check in the background."""
+        if self._thread is not None and self._thread.is_alive():
+            if not self._stop.is_set():
+                return  # already checking
+            self._thread.join(timeout=2)
+            if self._thread.is_alive():
+                print("Camera: previous check is still stopping, skipping this one")
+                return
+
+        with self._lock:
+            self._image = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, args=(self._stop,), name="camera", daemon=True
+        )
+        self._thread.start()
+
+    def deactivate(self):
+        """Stop checking. No callbacks from this check happen after this returns."""
+        with self._lock:
+            self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2)
+
+    def last_image(self):
+        """JPEG bytes from the most recent confirmation, kept until the next activate()."""
+        with self._lock:
+            return self._image
+
+    def _detect(self, frame):
+        return self._model(
+            frame, imgsz=IMAGE_SIZE, conf=MIN_CONFIDENCE, classes=[0], verbose=False
+        )[0]
+
+    def _run(self, stop):
+        capture = None
+        try:
+            capture = cv2.VideoCapture(self.index)
+            if not capture.isOpened():
+                print(f"Camera: could not open webcam {self.index}")
+                return
+
+            deadline = time.monotonic() + CHECK_DURATION
+            frames_checked = 0
+            frames_in_a_row = 0
+            saw_person = False
+
+            while not stop.is_set() and time.monotonic() < deadline:
+                ok, frame = capture.read()
+                if not ok:
+                    stop.wait(0.05)
+                    continue
+
+                result = self._detect(cv2.resize(frame, (640, 480)))
+                frames_checked += 1
+
+                if len(result.boxes) == 0:
+                    frames_in_a_row = 0
+                    continue
+
+                saw_person = True
+                frames_in_a_row += 1
+                if frames_in_a_row >= FRAMES_TO_CONFIRM:
+                    encoded, jpeg = cv2.imencode(".jpg", result.plot())
+                    image = jpeg.tobytes() if encoded else None
+                    self._report(stop, self.on_confirm, image)
+                    return
+
+            # Only say "clear" if enough frames were checked and none had a person.
+            # Otherwise stay quiet and let the alarm's own timeout decide.
+            if frames_checked >= FRAMES_TO_CONFIRM and not saw_person:
+                self._report(stop, self.on_clear)
+        except Exception as err:
+            print(f"Camera: check failed ({err})")
+        finally:
+            if capture is not None:
+                capture.release()
+
+    def _report(self, stop, callback, image=None):
+        with self._lock:
+            if stop.is_set():
+                return
+            self._image = image
+            callback()
+
+
+def main():
+    done = threading.Event()
+
+    def report(message):
+        print(message)
+        done.set()
+
+    camera = Camera(
+        on_confirm=lambda: report("CONFIRM: person detected"),
+        on_clear=lambda: report("CLEAR: no person detected"),
+    )
+    try:
+        print("Checking...", flush=True)
+        camera.activate()
+        if not done.wait(CHECK_DURATION + 2):
+            print("No result")
+    finally:
+        camera.deactivate()
+
+    image = camera.last_image()
+    if image is not None:
+        Path("detection.jpg").write_bytes(image)
+        print("Saved detection.jpg")
+
+
+if __name__ == "__main__":
+    main()
