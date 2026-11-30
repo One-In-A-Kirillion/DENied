@@ -1,7 +1,8 @@
 """Phone notifications for the alarm, sent through ntfy (https://ntfy.sh).
 
     notifier = Notifier()
-    notifier.send("Intruder detected", image)   # returns immediately
+    notifier.send("Intruder detected", image)   # phone alert + dashboard, returns immediately
+    notifier.log("Armed by schedule")           # dashboard only, no phone alert
 
 `image` is JPEG bytes (what Camera.last_image() returns) or None.
 send() never blocks: the network call runs in a background thread, so a slow
@@ -45,8 +46,10 @@ class Notifier:
         self.dashboard_url = dashboard_url or os.environ.get("DASHBOARD_URL")
 
         # The dashboard can read this to show recent notifications.
-        # Each entry: {"time": epoch seconds, "title": str, "message": str, "ok": bool, "had_image": bool}
+        # Each entry: {"time": epoch seconds, "title": str, "message": str, "ok": bool,
+        #               "had_image": bool, "kind": "push" or "info"}
         self.history = deque(maxlen=HISTORY_SIZE)
+        self._lock = threading.Lock()
 
         # The most recent photo sent (JPEG bytes) and when, for the dashboard.
         self.last_image = None
@@ -66,6 +69,29 @@ class Notifier:
             name="notifier",
             daemon=True,
         ).start()
+
+    def log(self, message, title="DENied"):
+        """Show a message in the dashboard's notification list only (no phone alert).
+
+        Use this for routine events: card scanned, schedule started, and so on.
+        """
+        self._record({
+            "time": time.time(),
+            "title": title,
+            "message": message,
+            "ok": True,
+            "had_image": False,
+            "kind": "info",
+        })
+
+    def _record(self, entry):
+        with self._lock:
+            self.history.append(entry)
+
+    def recent(self, count=10):
+        """The newest `count` entries, newest first (safe to call from any thread)."""
+        with self._lock:
+            return list(self.history)[-count:][::-1]
 
     def _headers(self, title, priority):
         headers = {
@@ -104,12 +130,13 @@ class Notifier:
                 if attempt < RETRIES:
                     time.sleep(RETRY_DELAY)
 
-        self.history.append({
+        self._record({
             "time": time.time(),
             "title": title,
             "message": message,
             "ok": ok,
             "had_image": image is not None,
+            "kind": "push",
         })
 
 
