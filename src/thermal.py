@@ -51,13 +51,13 @@ from smbus2 import SMBus
 #   False trips from random flicker in the readings? RAISE it: 1.5, 2.0.
 # The readings jitter a little even when nothing moves, so going much below
 # 0.5 will probably cause false trips. Tune it by testing.
-MOTION_THRESHOLD_C = 1.0
+MOTION_THRESHOLD_C = 1.75
 
 # How many pixels (out of 64) must change at the same time to count as motion.
 #   1 = a single pixel is enough (very twitchy). 2 = a good starting point
 #   (a person covers several pixels). Raise to 3, 4, 6... to ignore small
 #   things; lower to 1 to catch tiny ones.
-MIN_PIXELS_CHANGED = 2
+MIN_PIXELS_CHANGED = 3
 
 # Which earlier picture each new picture is compared against.
 #   1 = the one just before it (0.1 s ago). Fine for fast movement, but a slow

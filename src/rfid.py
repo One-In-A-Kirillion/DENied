@@ -46,7 +46,6 @@ from pathlib import Path
 # uids saved as hex strings, ex: ["deadbeef"]
 CARDS_FILE = Path(__file__).resolve().parent / "cards.json"
 
-<<<<<<< HEAD
 BUS = 0
 DEVICE = 0
 
@@ -57,8 +56,6 @@ IRQ_PIN = 22
 
 
 # TODO: replace cooldown system with proper HALT commands
-=======
->>>>>>> 0bb4f8cbd886711146199c6c348ffc011151702f
 SCAN_INTERVAL = 0.1
 SCAN_COOLDOWN = 0.5 # to prevent repeated scanning of same card
 MANAGE_TIMEOUT = 10 # seconds manage mode waits for a card before giving up
