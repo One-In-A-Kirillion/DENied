@@ -40,7 +40,7 @@ def main() -> None:
             elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
                 alarm.state = State.DISARMED
             if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM):
-                alarm.notifier.log(f"Schedule set alarm to {alarm.state.name.lower()}")
+                alarm.notifier.log(f"{alarm.state.name.lower()} from schedule")
 
     threading.Thread(target=fake_state_machine, daemon=True).start()
 
