@@ -40,16 +40,17 @@ body{margin:0;padding:20px;display:flex;flex-direction:column;gap:16px;backgroun
 header{display:flex;justify-content:space-between;align-items:baseline}
 h1{margin:0;font-size:1.5rem}
 header span{font-size:.85rem;color:var(--muted)}
-.grid{flex:1;min-height:560px;display:grid;gap:16px;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;
-grid-template-areas:"schedule cards" "alerts photo"}
-.cards{grid-area:cards}.alerts{grid-area:alerts}.schedule{grid-area:schedule}.photo{grid-area:photo}
+.grid{flex:1;min-height:560px;display:grid;gap:16px;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
 section{background:#fff;border:1px solid var(--ink);padding:0 12px 12px;display:flex;flex-direction:column;min-width:0;min-height:0}
 h2{margin:0 -12px 12px;padding:8px 12px;border-bottom:1px solid var(--ink);font-size:.85rem;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px}
-.help{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1px solid var(--ink);border-radius:50%;font-size:.75rem;font-weight:700;cursor:help}
 button{padding:8px 14px;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);font:inherit;font-size:.9rem;cursor:pointer}
 button:hover:not(:disabled){background:var(--ink);color:#fff}
 button:disabled{opacity:.45;cursor:default}
-#toggle{--bg:#fff;--fg:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:min(100%,560px);min-height:96px;margin:0 auto;padding:12px 32px;border-radius:999px;background:var(--bg);color:var(--fg)}
+.help{position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border-radius:50%;font-size:.75rem;font-weight:700}
+.help::after{content:"";position:absolute;inset:-8px} /* bigger tap target than the circle looks */
+.help[aria-expanded=true]{background:var(--ink);color:#fff}
+.helptext{margin:0 0 12px;padding:8px 10px;border:1px solid var(--faint);font-size:.85rem}
+#toggle{--bg:#fff;--fg:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:min(100%,560px);min-height:96px;margin:0 auto;padding:12px 32px;border:0;border-radius:999px;background:var(--bg);color:var(--fg)}
 #toggle:hover:not(:disabled){background:var(--bg);color:var(--fg);filter:brightness(.9)}
 #toggle.disarmed{--bg:var(--green);--fg:#fff}
 #toggle.armed,#toggle.verifying,#toggle.alert,#toggle.cooldown{--bg:var(--red);--fg:#fff}
@@ -82,18 +83,20 @@ input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;backgro
 <header><h1>DENied</h1><span>ESE 1110 | Team 7</span></header>
 <button id="toggle" disabled><span id="state">...</span><span id="hint"></span></button>
 <div class="grid">
-<section class="alerts"><h2>Recent notifications</h2><div class="scroll"><table id="notes"></table></div></section>
-<section class="schedule"><h2>Schedule <span class="help" title="The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.">?</span></h2>
+<section><h2>Recent notifications</h2><div class="scroll"><table id="notes"></table></div></section>
+<section><h2>Last photo</h2><div id="photo">No photo</div></section>
+<section><h2>Schedule <button type="button" class="help" aria-label="Schedule help" aria-expanded="false" aria-controls="schedule-help">?</button></h2>
+<p class="helptext" id="schedule-help" hidden>The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.</p>
 <div id="windows"></div>
 <div class="actions"><button id="add">Add window</button><button id="save">Save schedule</button><button id="import">Import</button><button id="export">Export</button><span id="msg"></span></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 </section>
-<section class="cards"><h2>Cards <span class="help" title="Press Add / remove card, then scan a card within the time limit. A new card is added to the allowed list. A card already on the list is removed.">?</span></h2>
+<section><h2>Cards <button type="button" class="help" aria-label="Cards help" aria-expanded="false" aria-controls="cards-help">?</button></h2>
+<p class="helptext" id="cards-help" hidden>Press Add / remove card, then scan a card within the time limit. A new card is added to the allowed list. A card already on the list is removed.</p>
 <div id="scanning"><span id="scantext"></span> <button id="cancel">Cancel</button></div>
 <div id="cards"></div>
 <div class="actions"><button id="manage">Add / remove card</button><span id="cardmsg"></span></div>
 </section>
-<section class="photo"><h2>Last photo</h2><div id="photo">No photo</div></section>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -200,6 +203,15 @@ $("toggle").onclick = async () => {
   await fetch("/api/toggle", {...JSON_POST, body: JSON.stringify({want: $("toggle").dataset.want})});
   setTimeout(refresh, 600);
 };
+
+// (?) buttons: tap to show or hide the help text (a hover tooltip wouldn't work on phones)
+document.querySelectorAll(".help").forEach(button => {
+  button.onclick = () => {
+    const text = $(button.getAttribute("aria-controls"));
+    text.hidden = !text.hidden;
+    button.setAttribute("aria-expanded", String(!text.hidden));
+  };
+});
 
 function drawSchedule() {
   $("windows").innerHTML = "";
