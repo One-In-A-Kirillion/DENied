@@ -7,7 +7,12 @@ def main():
 
     alarm = AlarmSystem()
     start_dashboard(alarm)
-    alarm.run()
+
+    # ctrl+c breaks out of run(), whose finally block shuts everything down
+    try:
+        alarm.run()
+    except KeyboardInterrupt:
+        print("\nshutting down")
 
 
 if __name__ == "__main__":

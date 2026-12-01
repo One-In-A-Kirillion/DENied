@@ -1,3 +1,45 @@
+"""the brain, made from a queue and a state machine
+
+how it works:
+    everything that can happen (card scans, sensor trips, the schedule, dashboard
+    buttons, timeouts) becomes an Event dropped in self.events. each input's
+    callback just does events.put(...) so none of them can stall the alarm.
+    run() is a loop: every state has a do_<state>() function that waits on the
+    queue and returns the NEXT state when something it cares about shows up.
+    events a state doesn't care about are just ignored.
+
+states:
+    DISARMED   nothing is watching. card, schedule start or dashboard -> ARMED
+    ARMED      thermal sensor is on. a trip -> VERIFYING.
+               card, schedule end or dashboard -> DISARMED
+    VERIFYING  camera looks for a person for TIME_FOR_VERIFY seconds.
+               person confirmed -> ALERT. no person / out of time -> back to idle_state().
+               card or dashboard disarm -> DISARMED
+    ALERT      siren + led on, phone notification with the photo goes out.
+               after ALERT_DURATION -> COOLDOWN. card or dashboard disarm -> DISARMED
+    COOLDOWN   stays quiet for COOLDOWN_DURATION so one intruder doesn't spam you,
+               then idle_state(). card or dashboard disarm -> DISARMED
+
+should_arm / idle_state():
+    schedule and dashboard events set should_arm even when we're busy (verifying,
+    alert, cooldown). when those states end they go to idle_state(), which is
+    ARMED if should_arm else DISARMED, so the latest request wins.
+    a card scan flips it: scanning while DISARMED means arm, any other state means disarm.
+
+rfid events (the reader is in rfid.py):
+    RFID_ACCEPT flashes green and arms/disarms. RFID_REJECT flashes red.
+    RFID_ADD / RFID_REMOVE are from manage mode. every one of them is also
+    logged to the dashboard through the notifier, with the card's uid.
+
+stale events: a sensor can queue an event right before it gets switched off. when
+ARMED and VERIFYING start we flush() old TRIP / CONFIRM / CLEAR events, otherwise
+a leftover confirm would set off the alert instantly. scans, schedule and dashboard
+events are never thrown away.
+
+shutdown: ctrl+c (handled in main.py) ends run(), and its finally calls shutdown(),
+which closes the rfid reader and thermal sensor and switches the camera and alert off.
+"""
+
 from queue import Empty, SimpleQueue
 import time
 
@@ -13,7 +55,9 @@ TIME_FOR_VERIFY = 5
 ALERT_DURATION = 30
 COOLDOWN_DURATION = 60
 
-# TODO: add flush if needed
+# events that come from the sensors. if they show up late (queued before a sensor
+# got deactivated) they're stale and need to be thrown out
+SENSOR_EVENTS = (Event.TRIP, Event.CONFIRM, Event.CLEAR)
 
 class AlarmSystem:
     def __init__(self):
@@ -23,10 +67,10 @@ class AlarmSystem:
         
         # inputs
         self.rfid = RFID(
-            on_accept=self._make_event_listener(Event.RFID_ACCEPT),
-            on_reject=self._make_event_listener(Event.RFID_REJECT),
-            on_add=self._make_event_listener(Event.RFID_ADD),
-            on_remove=self._make_event_listener(Event.RFID_REMOVE)
+            on_accept=self._make_card_listener(Event.RFID_ACCEPT, "Card accepted"),
+            on_reject=self._make_card_listener(Event.RFID_REJECT, "Unknown card scanned"),
+            on_add=self._make_card_listener(Event.RFID_ADD, "Card added"),
+            on_remove=self._make_card_listener(Event.RFID_REMOVE, "Card removed")
         )
         self.camera = Camera(
             on_confirm=self._make_event_listener(Event.CONFIRM),
@@ -82,6 +126,31 @@ class AlarmSystem:
     def _make_event_listener(self, event):
         return lambda *_: self.events.put(event)
 
+    # same as above, but for rfid: logs the card to the dashboard, then queues the event
+    # rfid callbacks get the card's uid, which the plain listener just throws away
+    def _make_card_listener(self, event, message):
+        def listener(uid):
+            self.notifier.log(f"{message} ({uid.hex(' ').upper()})")
+            self.events.put(event)
+        return listener
+
+    # throws out every queued event of the given types and keeps the rest
+    # (only the main loop reads from the queue, so nothing gets read mid-flush.
+    # an event that lands during the flush might end up ahead of a kept one,
+    # which is fine since none of the events we keep depend on order)
+    def flush(self, *stale):
+        keep = []
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except Empty:
+                break
+            if event not in stale:
+                keep.append(event)
+
+        for event in keep:
+            self.events.put(event)
+
     def wait_for_event(self, timeout = None):
         try:
             return self.get_event(timeout = timeout)
@@ -105,7 +174,21 @@ class AlarmSystem:
 
                 self.state = next_state
         finally:
-            self.rfid.close()
+            self.shutdown()
+
+    # closes everything that holds hardware. each step is separate so that
+    # one failing doesn't stop the rest from being cleaned up
+    def shutdown(self):
+        for name, cleanup in (
+            ("rfid", self.rfid.close),
+            ("thermal", self.thermal.close),
+            ("camera", self.camera.deactivate),
+            ("alert", self.alert.off),
+        ):
+            try:
+                cleanup()
+            except Exception as err:
+                print(f"shutdown: {name} failed to close ({err})")
 
     def do_disarmed(self):
         while True:
@@ -119,6 +202,7 @@ class AlarmSystem:
                     return State.ARMED
 
     def do_armed(self):
+        self.flush(*SENSOR_EVENTS) # old trips from last time shouldn't count
         self.thermal.activate()
 
         try:
@@ -141,6 +225,7 @@ class AlarmSystem:
         end_time = time.monotonic() + TIME_FOR_VERIFY
 
         try:
+            self.flush(*SENSOR_EVENTS) # same, an old confirm would instantly cause an alert
             self.camera.activate()
             while True:
                 remaining = end_time - time.monotonic()
