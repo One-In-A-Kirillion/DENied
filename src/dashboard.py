@@ -17,6 +17,7 @@ import os
 import threading
 import time
 from queue import SimpleQueue
+from contextlib import AbstractContextManager
 from typing import Any, Protocol
 
 from flask import Flask, Response, jsonify, request
@@ -24,7 +25,6 @@ from flask.typing import ResponseReturnValue
 
 from clock import Clock
 from notif import Notifier
-from rfid import RFID
 from states import Event, State
 
 PAGE = """<!doctype html>
@@ -35,67 +35,65 @@ PAGE = """<!doctype html>
 :root{color-scheme:light;--ink:#000;--muted:#444;--faint:#ccc;--green:#1a7f37;--red:#c62828;
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 *{box-sizing:border-box}
-body{margin:0;padding:20px;background:#fff;color:var(--ink);font-family:system-ui,sans-serif}
-.wrap{max-width:1400px;margin:0 auto}
-header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px}
+html,body{height:100%}
+body{margin:0;padding:20px;display:flex;flex-direction:column;gap:16px;background:#fff;color:var(--ink);font-family:system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:baseline}
 h1{margin:0;font-size:1.5rem}
 header span{font-size:.85rem;color:var(--muted)}
-.cols{display:flex;gap:16px;align-items:flex-start}
-.col{display:flex;flex-direction:column;gap:16px;min-width:0}
-.left{flex:1.4 1 0}
-.right{flex:1 1 0}
-section{background:#fff;border:1px solid var(--ink);padding:0 12px 12px}
-h2{margin:0 -12px 12px;padding:8px 12px;border-bottom:1px solid var(--ink);font-size:.85rem;font-weight:600;display:flex;align-items:center;gap:8px}
+.grid{flex:1;min-height:560px;display:grid;gap:16px;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;
+grid-template-areas:"schedule cards" "alerts photo"}
+.cards{grid-area:cards}.alerts{grid-area:alerts}.schedule{grid-area:schedule}.photo{grid-area:photo}
+section{background:#fff;border:1px solid var(--ink);padding:0 12px 12px;display:flex;flex-direction:column;min-width:0;min-height:0}
+h2{margin:0 -12px 12px;padding:8px 12px;border-bottom:1px solid var(--ink);font-size:.85rem;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px}
 .help{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1px solid var(--ink);border-radius:50%;font-size:.75rem;font-weight:700;cursor:help}
-.alarm-row{display:flex;gap:12px}
-#state{flex:1;padding:20px 16px;border:1px solid var(--ink);background:#fff;color:var(--ink);font-size:2rem;font-weight:700}
-#state.disarmed{background:var(--green);color:#fff}
-#state.armed,#state.verifying,#state.alert,#state.cooldown{background:var(--red);color:#fff}
 button{padding:8px 14px;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);font:inherit;font-size:.9rem;cursor:pointer}
 button:hover:not(:disabled){background:var(--ink);color:#fff}
 button:disabled{opacity:.45;cursor:default}
-#toggle{min-width:150px;font-size:1.1rem;font-weight:600}
-.scroll{max-height:30vh;overflow:auto}
+#toggle{--bg:#fff;--fg:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:min(100%,560px);min-height:96px;margin:0 auto;padding:12px 32px;border-radius:999px;background:var(--bg);color:var(--fg)}
+#toggle:hover:not(:disabled){background:var(--bg);color:var(--fg);filter:brightness(.9)}
+#toggle.disarmed{--bg:var(--green);--fg:#fff}
+#toggle.armed,#toggle.verifying,#toggle.alert,#toggle.cooldown{--bg:var(--red);--fg:#fff}
+#state{font-size:clamp(1.6rem,4vw,2.4rem);font-weight:700;line-height:1.1}
+#hint{font-size:.8rem;font-weight:400;opacity:.9}
+.scroll{flex:1;min-height:0;overflow:auto}
 table{width:100%;border-collapse:collapse;font:.8rem var(--mono)}
 td{padding:4px 6px;border-bottom:1px solid var(--faint);vertical-align:top}
 td:first-child{white-space:nowrap}
+#windows{flex:1;min-height:0;overflow:auto}
 .win{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--faint);font-size:.85rem}
 .win label{display:flex;align-items:center;gap:4px;white-space:nowrap}
 .days{display:flex;flex-wrap:wrap;gap:4px 12px;width:100%}
 .win button{margin-left:auto}
+.actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin-top:12px}
+#msg{width:100%;text-align:center;min-height:1.2em}
 input{accent-color:var(--ink)}
 input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);font:inherit}
 #msg{font-size:.85rem;color:var(--muted)}
-#photo{color:var(--muted);font-size:.85rem}
-#photo img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border:1px solid var(--ink)}
-#photo div{margin-top:6px;font:.75rem var(--mono)}
 .cardrow{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--faint);font:.85rem var(--mono)}
 .cardrow button{margin-left:auto}
 #scanning{padding:10px;border:1px solid var(--ink);margin-bottom:8px;display:none}
 #cardmsg{font-size:.85rem;color:var(--muted)}
-@media(max-width:820px){.cols{flex-direction:column;align-items:stretch}.col{display:contents}.alarm{order:1}.alerts{order:2}.photo{order:3}.schedule{order:4}.cards{order:5}}
+#cards{flex:1;min-height:0;overflow:auto}
+#photo{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:.85rem}
+#photo img{flex:1;min-height:0;width:100%;object-fit:contain;border:1px solid var(--ink)}
+#photo div{font:.75rem var(--mono)}
+@media(max-width:820px){body{height:auto}.grid{display:flex;flex-direction:column}section{height:max(55vh,440px)}#toggle{min-height:88px}}
 </style></head><body>
-<div class="wrap">
 <header><h1>DENied</h1><span>ESE 1110 | Team 7</span></header>
-<div class="cols">
-<div class="col left">
-<section class="alarm"><h2>Alarm</h2>
-<div class="alarm-row"><div id="state">...</div><button id="toggle" disabled>...</button></div></section>
+<button id="toggle" disabled><span id="state">...</span><span id="hint"></span></button>
+<div class="grid">
+<section class="alerts"><h2>Recent notifications</h2><div class="scroll"><table id="notes"></table></div></section>
 <section class="schedule"><h2>Schedule <span class="help" title="The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.">?</span></h2>
 <div id="windows"></div>
-<p><button id="add">Add window</button> <button id="save">Save schedule</button> <span id="msg"></span></p>
+<div class="actions"><button id="add">Add window</button><button id="save">Save schedule</button><button id="import">Import</button><button id="export">Export</button><span id="msg"></span></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
 </section>
 <section class="cards"><h2>Cards <span class="help" title="Press Add / remove card, then scan a card within the time limit. A new card is added to the allowed list. A card already on the list is removed.">?</span></h2>
 <div id="scanning"><span id="scantext"></span> <button id="cancel">Cancel</button></div>
 <div id="cards"></div>
-<p><button id="manage">Add / remove card</button> <span id="cardmsg"></span></p>
+<div class="actions"><button id="manage">Add / remove card</button><span id="cardmsg"></span></div>
 </section>
-</div>
-<div class="col right">
-<section class="alerts"><h2>Recent notifications</h2><div class="scroll"><table id="notes"></table></div></section>
 <section class="photo"><h2>Last photo</h2><div id="photo">No photo</div></section>
-</div>
-</div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -112,9 +110,9 @@ async function refresh() {
   try {
     const s = await (await fetch("/api/status")).json();
     $("state").textContent = s.state;
-    $("state").className = s.state.toLowerCase();
+    $("toggle").className = s.state.toLowerCase(); // the whole button takes the state's color
     const disarmed = s.state === "DISARMED";
-    $("toggle").textContent = disarmed ? "Arm" : "Disarm";
+    $("hint").textContent = disarmed ? "press to arm" : "press to disarm";
     $("toggle").dataset.want = disarmed ? "arm" : "disarm";
     $("toggle").disabled = false;
 
@@ -138,7 +136,8 @@ async function refresh() {
     }
   } catch (e) {
     $("state").textContent = "OFFLINE";
-    $("state").className = "";
+    $("hint").textContent = "";
+    $("toggle").className = "";
   }
 }
 
@@ -248,6 +247,34 @@ $("save").onclick = async () => {
   else $("msg").textContent = data.error;
 };
 
+// export: download what's in the editor as schedule.json
+$("export").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(windows, null, 2)], {type: "application/json"}));
+  link.download = "schedule.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+  $("msg").textContent = "Exported";
+};
+
+// import: load a file into the editor. nothing changes until Save is pressed (the server checks it then)
+$("import").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("file").value = ""; // so picking the same file again still fires
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const ok = w => w && Array.isArray(w.days) && typeof w.start === "string" && typeof w.end === "string";
+    if (!Array.isArray(data) || !data.every(ok)) throw new Error("not a list of schedule windows");
+    windows = data;
+    drawSchedule();
+    $("msg").textContent = "Imported " + data.length + " window(s). Press Save to apply";
+  } catch (e) {
+    $("msg").textContent = "Couldn't import: " + e.message;
+  }
+};
+
 (async () => {
   windows = await (await fetch("/api/schedule")).json();
   drawSchedule();
@@ -260,13 +287,26 @@ $("save").onclick = async () => {
 """
 
 
+# the card reader parts the dashboard uses (RFID fits, and so does the fake in test_dashboard.py)
+class CardManager(Protocol):
+    @property
+    def allowed_uids(self) -> set[bytes]: ...
+    @property
+    def lock(self) -> AbstractContextManager[Any]: ...
+    def manage_next_card(self) -> None: ...
+    def cancel_manage(self) -> None: ...
+    def manage_time_left(self) -> float: ...
+    def toggle_uid(self, uid: bytes) -> bool: ...
+
+
 # what the dashboard needs from the alarm (AlarmSystem fits, and so does the fake in test_dashboard.py)
 class AlarmLike(Protocol):
     state: State
     events: SimpleQueue[Event]
     notifier: Notifier
     clock: Clock
-    rfid: RFID
+    @property
+    def rfid(self) -> CardManager: ...
 
 
 def _fmt(epoch: float) -> str:
