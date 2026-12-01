@@ -10,6 +10,8 @@ username). Do this before making the dashboard reachable from other machines.
 To try it without the camera or Pi:  python3 test_dashboard.py
 """
 
+from __future__ import annotations
+
 import hmac
 import os
 import threading

@@ -21,7 +21,7 @@ Optional environment variables:
 To try it on its own: python3 test_notif.py
 """
 # pip install requests is needed for this to work
-
+from __future__ import annotations
 
 import os
 import threading

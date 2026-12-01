@@ -8,6 +8,7 @@
 the fake alarm flips armed/disarmed on the page button, schedule or a card scan,
 and logs each change.
 """
+from __future__ import annotations
 
 import threading
 from queue import SimpleQueue

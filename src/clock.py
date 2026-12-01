@@ -14,6 +14,7 @@ No polling: the thread sleeps until the next window start/end. set_schedule()
 wakes it to recompute. It also wakes every MAX_SLEEP s as a safety net (a Pi has
 no battery clock, so time can jump after boot).
 """
+from __future__ import annotations
 
 import copy
 import json
