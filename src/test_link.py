@@ -55,6 +55,7 @@ def main() -> None:
     parser.add_argument("--slow", type=float, default=0, help="seconds every request to us takes")
     parser.add_argument("--no-push", action="store_true", help="never push, only answer the server")
     args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True) # so a log file (nohup) shows each line right away
 
     alarm = FakeAlarm(args.slow)
     link = Link(alarm.get_state, alarm.on_command, server_url=None if args.no_push else SERVER_URL)

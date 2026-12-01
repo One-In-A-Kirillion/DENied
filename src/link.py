@@ -51,6 +51,7 @@ LINK_HOST = os.environ.get("LINK_HOST", "")
 LINK_PORT = int(os.environ.get("LINK_PORT", "5056"))
 
 TIMEOUT = 5 # s per push
+READY_WAIT = 10 # s the first push waits for our own address to be up (see start())
 RETRY_DELAYS = (2, 5, 10, 30) # s between failed pushes, then every 30 s
 SEEN_IDS = 100 # command ids remembered, so a resent command isn't done twice
 ACTIONS = ("arm", "disarm")
@@ -78,10 +79,14 @@ class Link:
         self._seen: deque[str] = deque(maxlen=SEEN_IDS)
         self._wake = threading.Event()
         self._stop = threading.Event()
+        self._ready = threading.Event() # set once we can take commands
         self.app = self._make_app()
 
     def start(self) -> None:
-        serve(self.app, self.hosts or tailscale_ips, self.port, "link")
+        # the first push tells the server we're back, and it answers with any command
+        # that was waiting for us. so it waits until we can take that command (binding
+        # takes a moment: tailscale has to be asked for the address first)
+        self._ready = serve(self.app, self.hosts or tailscale_ips, self.port, "link")
         if self.server_url:
             threading.Thread(target=self._push_loop, name="link push", daemon=True).start()
             self._wake.set() # tell the server we're here (and what boot we are)
@@ -105,6 +110,8 @@ class Link:
         return state
 
     def _push_loop(self) -> None:
+        # not forever: if we can't bind at all, the server should still see our state
+        self._ready.wait(READY_WAIT)
         failures = 0
         while not self._stop.is_set():
             # after a failure, come back on our own even if nothing changes

@@ -1,6 +1,7 @@
 """serving a flask app on this machine's tailscale address, for the pi-to-pi links
 
-    serve(app, tailscale_ips, 5056, "link")   # returns immediately, serves in the background
+    ready = serve(app, tailscale_ips, 5056, "link")   # returns immediately, serves in the background
+    ready.wait(10)                                    # optional: until every address is being served
     guard(app)                                # refuse requests a web page could fake
 
 both pis talk to each other over tailscale, and anything on the tailnet may arm or
@@ -27,6 +28,8 @@ from werkzeug.serving import make_server
 
 BIND_RETRY = 2.0 # s between tries while the address isn't there yet
 
+_print_lock = threading.Lock() # the threads for each address start together, and would mix their lines
+
 Hosts = Sequence[str] | Callable[[], Sequence[str]]
 
 
@@ -48,31 +51,43 @@ def tailscale_ips() -> list[str]:
     return ips
 
 
-def serve(app: Flask, hosts: Hosts, port: int, name: str) -> None:
+def serve(app: Flask, hosts: Hosts, port: int, name: str) -> threading.Event:
     """serves app on every address in hosts, each in its own background thread.
-    hosts can be a function (like tailscale_ips): it's asked again until it has an answer."""
+    hosts can be a function (like tailscale_ips): it's asked again until it has an answer.
+    the event it returns gets set once every address is being served."""
     # werkzeug prints a line per request. the page polls every 2 s, so that would bury
     # everything else in the journal. errors still get printed
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
-    threading.Thread(target=_serve_all, args=(app, hosts, port, name), name=name, daemon=True).start()
+    ready = threading.Event()
+    threading.Thread(target=_serve_all, args=(app, hosts, port, name, ready), name=name, daemon=True).start()
+    return ready
 
 
-def _serve_all(app: Flask, hosts: Hosts, port: int, name: str) -> None:
+def _say(message: str) -> None:
+    with _print_lock:
+        print(message, flush=True)
+
+
+def _serve_all(app: Flask, hosts: Hosts, port: int, name: str, ready: threading.Event) -> None:
     told = False
     while True:
         found = list(hosts() if callable(hosts) else hosts)
         if found:
             break
         if not told:
-            print(f"{name}: no tailscale address yet, waiting for it")
+            _say(f"{name}: no tailscale address yet, waiting for it")
             told = True
         time.sleep(BIND_RETRY)
-    for host in found:
-        threading.Thread(target=_serve_one, args=(app, host, port, name), name=f"{name} {host}",
+    bound = [threading.Event() for _ in found]
+    for host, done in zip(found, bound):
+        threading.Thread(target=_serve_one, args=(app, host, port, name, done), name=f"{name} {host}",
                          daemon=True).start()
+    for done in bound:
+        done.wait()
+    ready.set()
 
 
-def _serve_one(app: Flask, host: str, port: int, name: str) -> None:
+def _serve_one(app: Flask, host: str, port: int, name: str, bound: threading.Event) -> None:
     told = False
     while True:
         try:
@@ -80,10 +95,11 @@ def _serve_one(app: Flask, host: str, port: int, name: str) -> None:
             break
         except (OSError, SystemExit) as err: # werkzeug exits when the port is taken
             if not told:
-                print(f"{name}: can't use {_url(host, port)} yet ({err or 'port taken'}), retrying")
+                _say(f"{name}: can't use {_url(host, port)} yet ({err or 'port taken'}), retrying")
                 told = True
         time.sleep(BIND_RETRY)
-    print(f"{name}: {_url(host, port)}")
+    _say(f"{name}: {_url(host, port)}")
+    bound.set()
     server.serve_forever()
 
 

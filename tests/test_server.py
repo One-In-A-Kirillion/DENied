@@ -280,6 +280,15 @@ class TailnetTests(unittest.TestCase):
             taken.close()
             self.assertTrue(wait_for(lambda: self._up(port)))
 
+    def test_ready_once_every_address_is_served(self) -> None:
+        app = web.Flask("t")
+        app.get("/")(lambda: "up")
+        port = free_port()
+        with patch("builtins.print"):
+            ready = tailnet.serve(app, ["127.0.0.1", "::1"], port, "t")
+            self.assertTrue(ready.wait(5))
+        self.assertTrue(self._up(port))
+
     @staticmethod
     def _up(port: int) -> bool:
         try:
@@ -388,6 +397,24 @@ class EndToEndTests(TempDir):
         self.assertIsNotNone(self.store.pending())
         alarm, _ = self.start_alarm()   # pushes its state as it starts
         self.assertTrue(wait_for(lambda: alarm.commands == ["arm"], timeout=3))
+
+    def test_first_push_waits_until_the_alarm_can_take_commands(self) -> None:
+        self.sync.interval = 60
+        self.sync.start()
+        self.assertTrue(wait_for(lambda: self.store.link()[0] is False))
+        self.command("disarm")
+
+        def slow_tailscale() -> list[str]:
+            time.sleep(0.5)   # asking tailscale for the address takes a moment
+            return ["127.0.0.1"]
+
+        alarm = FakeAlarm()
+        the_link = link.Link(alarm.get_state, alarm.on_command, server_url=self.server, hosts=[], port=self.link_port)
+        alarm.link = the_link
+        self.addCleanup(the_link.close)
+        with patch.object(link, "tailscale_ips", slow_tailscale):
+            the_link.start()
+            self.assertTrue(wait_for(lambda: alarm.commands == ["disarm"], timeout=3))
 
     def test_sync_catches_a_change_that_was_never_pushed(self) -> None:
         alarm, the_link = self.start_alarm(push=False)
