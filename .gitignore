@@ -7,3 +7,4 @@ schedule.json
 src/cards.json*
 *.tmp
 detection.jpg
+server/server.json*

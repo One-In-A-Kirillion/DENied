@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DENied</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- everything here is filled in by app.js from GET /api/v1/state. edit freely: the
+     server only cares about the api, not about this page -->
+<header><h1>DENied</h1><span>ESE 1110 | Team 7</span></header>
+<button id="toggle" disabled><span id="state">...</span><span id="hint"></span></button>
+<div class="grid">
+<section><h2>Alarm</h2>
+<table id="status"></table>
+</section>
+<section class="control-only" hidden><h2>Recent notifications</h2><div class="scroll"><table id="notes"></table></div></section>
+<section class="control-only" hidden><h2>Dashboard commands</h2><div class="scroll"><table id="commands"></table></div></section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
