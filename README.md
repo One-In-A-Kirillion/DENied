@@ -76,11 +76,15 @@ on the pi, first:
 
 ```
 sudo raspi-config                                    # turn on spi and i2c
-sudo apt install mpg123 python3-venv python3-dev build-essential
+sudo apt install mpg123 python3-venv python3-dev build-essential python3-lgpio
 ```
 
 `spidev` and `RPi.GPIO` are built from source on the pi, which is why it needs the compiler packages above. they're
-skipped on other machines. the camera uses 4 cpu threads (set in `camera.py` as `THREADS`).
+skipped on other machines.
+
+on the pi 4 (trixie) gpio goes through `lgpio` (from apt, `python3-lgpio`), because `RPi.GPIO`'s edge detection
+fails there. `setup.sh` gives the venv access to system packages when `lgpio` is installed, and `run.sh` sets
+`GPIOZERO_PIN_FACTORY=lgpio` automatically. the camera uses 4 cpu threads (set in `camera.py` as `THREADS`).
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
 to a long random topic, and set it before running:

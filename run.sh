@@ -13,6 +13,12 @@ else
     PY=python3
 fi
 
+# on the pi, gpiozero should use lgpio (apt: python3-lgpio). RPi.GPIO's edge detection
+# fails on the pi 4 with trixie, so only switch when lgpio is actually there
+if "$PY" -c 'import lgpio' 2>/dev/null; then
+    export GPIOZERO_PIN_FACTORY=lgpio
+fi
+
 SCRIPT=${1:-main.py}
 [ $# -gt 0 ] && shift
 

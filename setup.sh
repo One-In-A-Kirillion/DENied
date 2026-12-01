@@ -19,8 +19,14 @@ fi
 
 if [ ! -x .venv/bin/python ]; then
     echo "setup.sh: making .venv"
-    if ! python3 -m venv .venv; then
-        echo "setup.sh: couldn't make .venv. on the pi run: sudo apt install python3-venv python3-dev build-essential" >&2
+    # on the pi, lgpio comes from apt (python3-lgpio), so the venv has to see system packages.
+    # elsewhere a normal venv is cleaner
+    VENV_FLAGS=""
+    if python3 -c 'import lgpio' 2>/dev/null; then
+        VENV_FLAGS="--system-site-packages"
+    fi
+    if ! python3 -m venv $VENV_FLAGS .venv; then
+        echo "setup.sh: couldn't make .venv. on the pi run: sudo apt install python3-venv python3-dev build-essential python3-lgpio" >&2
         rm -rf .venv
         exit 1
     fi
