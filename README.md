@@ -3,32 +3,130 @@
 basically a home alert system. think adt, but student-made
 and not stealing all ur money
 
-this is nirvan's doc for writing notes as i try to understand
-the repo and figure out what needs to be done
+(heads up: this readme, along with some of the code, was written with the help of AI)
 
+it watches a room with a thermal sensor, double checks with a camera so a warm
+wall or a pet doesn't set it off, and if it really is a person it sets off a
+siren, flashes an led, and sends a photo to your phone. you arm/disarm it with an
+rfid card, a weekly schedule, or the web dashboard.
 
+## how it works
 
-1. make states.py with the enums
-    - State: Disarmed, Armed, Verifying, Cooldown, Alert
-    - Event: Scheduled Arm, Scheduled Disarm, RFID Scan, Trip, Confirm, Clear, Timeout
+```
+ inputs                         alarm.py                        outputs
+ ------                      ----------------                   -------
+ rfid reader  --\            one event queue +                  siren / alert led
+ thermal      ---\           a state machine     ---------->    green/red scan leds
+ camera       ----> Event -> DISARMED > ARMED                   phone notification
+ schedule     ---/           > VERIFYING > ALERT                dashboard log
+ dashboard    --/              > COOLDOWN
+```
 
-2. making the AlarmSystem
-    - constructor: event queue and startup state
-    - inputs put events in the queue and the state handlers read them
-    - `wait_for_event()` waits until something happens. give it a timeout
-      for verifying, alert, and cooldown
-    - `get_event()` updates `should_arm` when the schedule starts/ends or
-      someone scans their card
+every input just drops an event in the queue and `AlarmSystem.run()` reads it.
+(there's a bigger explanation at the top of `src/alarm.py`)
 
-3. writing the state handlers
-    - arm/disarm on schedule or rfid scan
-    - thermal trip starts verification. camera confirm sets off the alert
-    - alert sends an image, then goes into cooldown
-    - `idle_state()` goes back to armed or disarmed based on `should_arm`
+| state | what's going on | how it ends |
+|---|---|---|
+| DISARMED | nothing is watching | card / schedule / dashboard arms it |
+| ARMED | thermal sensor is on | a trip goes to VERIFYING. card / schedule / dashboard disarms |
+| VERIFYING | camera looks for a person (5 s) | person goes to ALERT, otherwise back to armed/disarmed |
+| ALERT | siren + led on, phone notified with a photo (30 s) | goes to COOLDOWN. card / dashboard disarms |
+| COOLDOWN | stays quiet so one intruder doesn't spam you (60 s) | back to armed/disarmed. card / dashboard disarms |
 
-4. stuff to check once the other parts are ready
-    - removed `clear_events` bc it could eat a scan or schedule event
-    - only add a camera/thermal flush if old events can carry over
-    - pick one rfid path so each authorized scan only queues one event
+the timings (`TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
 
-lock in gng
+## hardware (raspberry pi 4)
+
+| part | connection |
+|---|---|
+| RC522 rfid reader | SDA GPIO8 (CE0), SCK GPIO11, MOSI GPIO10, MISO GPIO9, IRQ GPIO24, RST GPIO25, 3.3V, GND |
+| AMG8833 thermal sensor | I2C bus 1: SDA pin 3, SCL pin 5, Vin pin 1 (3.3V), GND pin 6 |
+| alert led | GPIO5 |
+| buzzer (only if `SPEAKER_SET = False` in `output.py`) | GPIO17 |
+| green led (card ok) | GPIO13 |
+| red led (card rejected) | GPIO14 |
+| webcam | usb, camera index 0 |
+| speaker | plays `src/intruder.mp3` with `mpg123` |
+
+- the RC522 is 3.3V only. don't give it 5V
+- GPIO14 is also the pi's serial TX pin, so if that led acts weird, turn off the serial console
+- pins live as constants at the top of `mfrc522.py`, `output.py`, `thermal.py` and `camera.py`
+
+## setup
+
+on the pi:
+
+```
+sudo raspi-config        # turn on spi and i2c
+sudo apt install mpg123
+pip install gpiozero spidev smbus2 requests flask opencv-python numpy ultralytics
+```
+
+phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
+to a long random topic, and set it before running:
+
+| environment variable | what it does |
+|---|---|
+| `NTFY_TOPIC` | topic name. keep it secret, anyone who knows it can read your alerts |
+| `NTFY_SERVER` | optional, defaults to `https://ntfy.sh` |
+| `NTFY_TOKEN` | optional, if your server needs a login |
+| `DASHBOARD_URL` | optional, link opened when you tap a notification |
+| `DASHBOARD_PASSWORD` | optional, makes the dashboard ask for a login. set it if you ever make the dashboard reachable from other machines |
+
+## running it
+
+```
+cd src
+python3 main.py
+```
+
+the dashboard comes up at http://127.0.0.1:5055. ctrl+c shuts everything down
+cleanly (rfid reader, thermal sensor, camera and alert all get closed).
+
+you can also try parts on their own (`python3 src/camera.py`, `python3 src/notif.py`,
+`python3 src/dashboard.py` for a demo without the pi).
+
+## rfid cards
+
+the card logic (`src/rfid.py`) keeps the list of allowed cards in `src/cards.json`, as
+hex strings like `["deadbeef"]`. that file is in `.gitignore`, so your card ids
+stay off github. the file gets created/updated automatically.
+
+- known card: arms the alarm if it's disarmed, disarms it otherwise (green led)
+- unknown card: nothing happens except a red flash (and it shows in the dashboard log with its id)
+- add or remove a card: call `alarm.rfid.manage_next_card()`, then scan the card within
+  10 seconds. unknown cards get added, known ones get removed
+- every scan, add and remove is logged on the dashboard with the card's id
+
+if you ever get locked out, just edit or delete `src/cards.json` and restart.
+
+## files
+
+| file | what it does |
+|---|---|
+| `src/main.py` | starts everything and handles ctrl+c |
+| `src/alarm.py` | the event queue + state machine |
+| `src/states.py` | the `State` and `Event` enums |
+| `src/rfid.py` | the card side: allowed list, scan loop, accept/reject/add/remove |
+| `src/mfrc522.py` | low level rc522 driver (spi registers, reading a card's uid) |
+| `src/thermal.py` | amg8833 thermal sensor, reports a trip when something warm moves |
+| `src/camera.py` | yolo person detection, reports confirm/clear |
+| `src/clock.py` | weekly arming schedule (saved in `schedule.json`) |
+| `src/output.py` | siren/alert led, and the green/red scan leds |
+| `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
+| `src/dashboard.py` | the web dashboard |
+| `camera_detection/` | the yolo model and the original camera experiments |
+| `MVP/`, `Archive/` | old versions, kept for reference |
+
+## testing without the pi
+
+`RFID` takes an optional `reader=` argument, which can be any object with `scan_once()` and
+`close()` methods, so the card logic (accept, reject, add/remove, cooldown, `cards.json`) can be
+tested on a laptop with a fake reader. `mfrc522.py` (and `spidev`) only gets imported when no
+reader is passed in.
+
+## status
+
+- the rfid reader (both `mfrc522.py` and `rfid.py`), the new events and the cleanup code are written but have not been tested on the pi yet
+- the dashboard doesn't have buttons for adding/removing cards yet (`manage_next_card()` isn't hooked up to anything)
+- add/remove card events are logged but don't flash the leds yet
