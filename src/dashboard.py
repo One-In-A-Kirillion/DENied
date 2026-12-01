@@ -24,6 +24,7 @@ from flask.typing import ResponseReturnValue
 
 from clock import Clock
 from notif import Notifier
+from rfid import RFID
 from states import Event, State
 
 PAGE = """<!doctype html>
@@ -68,7 +69,11 @@ input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;backgro
 #photo{color:var(--muted);font-size:.85rem}
 #photo img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border:1px solid var(--ink)}
 #photo div{margin-top:6px;font:.75rem var(--mono)}
-@media(max-width:820px){.cols{flex-direction:column;align-items:stretch}.col{display:contents}.alarm{order:1}.alerts{order:2}.photo{order:3}.schedule{order:4}}
+.cardrow{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--faint);font:.85rem var(--mono)}
+.cardrow button{margin-left:auto}
+#scanning{padding:10px;border:1px solid var(--ink);margin-bottom:8px;display:none}
+#cardmsg{font-size:.85rem;color:var(--muted)}
+@media(max-width:820px){.cols{flex-direction:column;align-items:stretch}.col{display:contents}.alarm{order:1}.alerts{order:2}.photo{order:3}.schedule{order:4}.cards{order:5}}
 </style></head><body>
 <div class="wrap">
 <header><h1>DENied</h1><span>ESE 1110 | Team 7</span></header>
@@ -79,6 +84,11 @@ input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;backgro
 <section class="schedule"><h2>Schedule <span class="help" title="The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.">?</span></h2>
 <div id="windows"></div>
 <p><button id="add">Add window</button> <button id="save">Save schedule</button> <span id="msg"></span></p>
+</section>
+<section class="cards"><h2>Cards <span class="help" title="Press Add / remove card, then scan a card within the time limit. A new card is added to the allowed list. A card already on the list is removed.">?</span></h2>
+<div id="scanning"><span id="scantext"></span> <button id="cancel">Cancel</button></div>
+<div id="cards"></div>
+<p><button id="manage">Add / remove card</button> <span id="cardmsg"></span></p>
 </section>
 </div>
 <div class="col right">
@@ -93,6 +103,10 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const JSON_POST = {method: "POST", headers: {"Content-Type": "application/json"}};
 let windows = [];
 let shownPhoto = null;
+let knownCards = null;   // card list from the previous poll
+let wasManaging = false;
+let manageEnds = 0;      // browser clock time (ms) when scan mode runs out
+let cardNote = "";
 
 async function refresh() {
   try {
@@ -114,6 +128,8 @@ async function refresh() {
       row.insertCell().textContent = n.kind === "info" ? "info" : (n.ok ? "sent" : "FAILED") + (n.had_image ? " + photo" : "");
     });
 
+    drawCards(s.cards, s.manage_left);
+
     if (s.photo_time !== shownPhoto) {
       shownPhoto = s.photo_time;
       $("photo").innerHTML = s.photo_time
@@ -125,6 +141,60 @@ async function refresh() {
     $("state").className = "";
   }
 }
+
+function hexGroups(h) { return h.match(/.{1,2}/g).join(" ").toUpperCase(); }
+
+function drawCards(cards, left) {
+  const managing = left > 0;
+  if (managing) manageEnds = Date.now() + left * 1000;
+  if (knownCards !== null) {
+    const added = cards.filter(c => !knownCards.includes(c));
+    const removed = knownCards.filter(c => !cards.includes(c));
+    if (added.length) cardNote = "Card added: " + hexGroups(added[0]);
+    else if (removed.length) cardNote = "Card removed: " + hexGroups(removed[0]);
+    else if (wasManaging && !managing) cardNote = "No card scanned";
+  }
+  knownCards = cards;
+  wasManaging = managing;
+  $("manage").disabled = managing;
+  $("scanning").style.display = managing ? "block" : "none";
+  $("cardmsg").textContent = managing ? "" : cardNote;
+  const box = $("cards");
+  box.innerHTML = "";
+  if (!cards.length) box.textContent = "No cards yet";
+  cards.forEach(c => {
+    const row = document.createElement("div");
+    row.className = "cardrow";
+    const name = document.createElement("span");
+    name.textContent = hexGroups(c);
+    const rm = document.createElement("button");
+    rm.textContent = "Remove";
+    rm.onclick = async () => {
+      if (!confirm("Remove card " + hexGroups(c) + "?")) return;
+      await fetch("/api/cards/remove", {...JSON_POST, body: JSON.stringify({uid: c})});
+      refresh();
+    };
+    row.append(name, rm);
+    box.append(row);
+  });
+}
+
+// countdown text, redrawn often so it ticks smoothly between polls
+setInterval(() => {
+  const left = Math.ceil((manageEnds - Date.now()) / 1000);
+  if ($("scanning").style.display === "block" && left > 0)
+    $("scantext").textContent = "Scan a card now (" + left + " s)";
+}, 250);
+
+$("manage").onclick = async () => {
+  cardNote = "";
+  await fetch("/api/cards/manage", {method: "POST"});
+  refresh();
+};
+$("cancel").onclick = async () => {
+  await fetch("/api/cards/cancel", {method: "POST"});
+  refresh();
+};
 
 $("toggle").onclick = async () => {
   $("toggle").disabled = true;  // stops a double click from toggling twice
@@ -182,8 +252,10 @@ $("save").onclick = async () => {
   windows = await (await fetch("/api/schedule")).json();
   drawSchedule();
 })();
-refresh();
-setInterval(refresh, 2000);
+(async function loop() {
+  await refresh();
+  setTimeout(loop, wasManaging ? 500 : 2000);   // poll faster while waiting for a card
+})();
 </script></body></html>
 """
 
@@ -194,6 +266,7 @@ class AlarmLike(Protocol):
     events: SimpleQueue[Event]
     notifier: Notifier
     clock: Clock
+    rfid: RFID
 
 
 def _fmt(epoch: float) -> str:
@@ -236,6 +309,8 @@ def create_app(alarm: AlarmLike) -> Flask:
             ],
             photo_time=last_time if notifier.last_image else None,
             photo_when=_fmt(last_time) if notifier.last_image and last_time is not None else None,
+            cards=sorted(u.hex() for u in alarm.rfid.allowed_uids),
+            manage_left=round(alarm.rfid.manage_time_left(), 1),
         )
 
     @app.post("/api/toggle")
@@ -270,6 +345,31 @@ def create_app(alarm: AlarmLike) -> Flask:
             return jsonify(error=str(err)), 400
         return jsonify(alarm.clock.get_schedule())
 
+    @app.post("/api/cards/manage")
+    def cards_manage() -> ResponseReturnValue:
+        alarm.rfid.manage_next_card()
+        return jsonify(ok=True, timeout=alarm.rfid.manage_time_left())
+
+    @app.post("/api/cards/cancel")
+    def cards_cancel() -> ResponseReturnValue:
+        alarm.rfid.cancel_manage()
+        return jsonify(ok=True)
+
+    @app.post("/api/cards/remove")
+    def cards_remove() -> ResponseReturnValue:
+        # removes only: toggling an unknown uid would ADD it, so check first
+        body: dict[str, Any] = request.get_json(silent=True) or {}
+        try:
+            uid = bytes.fromhex(str(body.get("uid", "")))
+        except ValueError:
+            return jsonify(error="bad card id"), 400
+        with alarm.rfid.lock:
+            if uid not in alarm.rfid.allowed_uids:
+                return jsonify(error="card not on the list"), 404
+            alarm.rfid.toggle_uid(uid)
+        alarm.notifier.log(f"Card removed from dashboard ({uid.hex(' ').upper()})")
+        return jsonify(ok=True)
+
     return app
 
 
@@ -284,4 +384,3 @@ def start_dashboard(alarm: AlarmLike, host: str = "127.0.0.1", port: int = 5055)
         daemon=True,
     ).start()
     print(f"Dashboard: http://{host}:{port}")
- 

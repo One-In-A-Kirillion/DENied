@@ -8,9 +8,9 @@
 the fake alarm flips armed/disarmed on the page button, schedule or a card scan,
 and logs each change.
 """
-from __future__ import annotations
 
 import threading
+import time
 from queue import SimpleQueue
 
 from clock import Clock
@@ -19,11 +19,49 @@ from notif import Notifier
 from states import Event, State
 
 
+class FakeRFID:
+    """Stands in for rfid.RFID. A fake card is scanned 4 s into scan mode so the panel can be tried."""
+
+    def __init__(self) -> None:
+        self.allowed_uids: set[bytes] = {bytes.fromhex("deadbeef")}
+        self.lock = threading.RLock()
+        self._deadline = 0.0
+
+    def manage_next_card(self) -> None:
+        with self.lock:
+            self._deadline = time.monotonic() + 10
+        threading.Thread(target=self._fake_scan, daemon=True).start()
+
+    def _fake_scan(self) -> None:
+        time.sleep(4)
+        with self.lock:
+            if time.monotonic() < self._deadline:   # not cancelled / expired
+                self._deadline = 0.0
+                self.toggle_uid(bytes.fromhex("0a1b2c3d"))
+
+    def cancel_manage(self) -> None:
+        with self.lock:
+            self._deadline = 0.0
+
+    def manage_time_left(self) -> float:
+        with self.lock:
+            return max(0.0, self._deadline - time.monotonic())
+
+    def toggle_uid(self, uid: bytes) -> bool:
+        with self.lock:
+            if uid in self.allowed_uids:
+                self.allowed_uids.remove(uid)
+                return False
+            self.allowed_uids.add(uid)
+            return True
+
+
 class FakeAlarm:
     def __init__(self) -> None:
         self.state = State.DISARMED
         self.events: SimpleQueue[Event] = SimpleQueue()
         self.notifier = Notifier()
+        self.rfid = FakeRFID()
         self.clock = Clock(
             on_start=lambda: self.events.put(Event.SCHEDULED_ARM),
             on_end=lambda: self.events.put(Event.SCHEDULED_DISARM),
