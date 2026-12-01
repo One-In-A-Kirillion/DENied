@@ -11,13 +11,15 @@
 #   src/cards.json         the allowed rfid cards (deleting it locks everyone out)
 #   src/schedule.json      the arming schedule
 #   src/detection.jpg      the last photo from test_camera.py
+#   server/server.json     the dashboard server's last alarm state and commands
 #
 # always removed (regenerated automatically):
 #   __pycache__/ folders, and leftover *.tmp files from saving cards/schedule
 #
 # not removed: this script, the other .sh files, requirements.txt, the git repo,
 # and anything system-wide (apt packages like mpg123, raspi-config settings, env vars
-# like NTFY_TOPIC). those are yours to undo by hand.
+# like NTFY_TOPIC), or the dashboard server's service (server/install_service.sh --remove).
+# those are yours to undo by hand.
 
 set -u
 
@@ -79,7 +81,7 @@ find "$ROOT" \( -path "$ROOT/.venv" -o -path "$ROOT/.git" \) -prune -o \
     \( -name __pycache__ -type d -print \) 2>/dev/null | while IFS= read -r dir; do
     remove "$dir"
 done
-find "$ROOT/src" -maxdepth 1 -name '*.tmp' -type f 2>/dev/null | while IFS= read -r tmp; do
+find "$ROOT/src" "$ROOT/server" -maxdepth 1 -name '*.tmp' -type f 2>/dev/null | while IFS= read -r tmp; do
     remove "$tmp"
 done
 
@@ -87,6 +89,7 @@ ask_remove "$ROOT/.venv" "python environment, rebuild with ./setup.sh"
 ask_remove "$ROOT/src/cards.json" "allowed cards, deleting locks everyone out"
 ask_remove "$ROOT/src/schedule.json" "arming schedule"
 ask_remove "$ROOT/src/detection.jpg" "last photo from test_camera.py"
+ask_remove "$ROOT/server/server.json" "dashboard server's last alarm state and commands"
 
 if [ "$DRY" = 1 ]; then
     echo "(dry run: nothing was removed)"

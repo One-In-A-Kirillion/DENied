@@ -133,6 +133,67 @@ imported. to try a part on its own, from `src`:
 | `python3 test_camera.py` | one camera check, saves `detection.jpg` if it sees a person |
 | `python3 test_notif.py` | sends test notifications to your phone |
 | `python3 test_dashboard.py` | the dashboard against a fake alarm (no pi needed) |
+| `python3 test_link.py [--slow N] [--no-push]` | the link to the dashboard server, with a fake alarm (see below) |
+
+## dashboard server (pi-server)
+
+the pi 5 (`pi-server`) runs a second dashboard that's always on, reachable from our own
+devices over tailscale, and (read-only) from the internet through a cloudflare tunnel.
+it shows the alarm's state and can arm/disarm it. the alarm (`pi-system`) still works
+without it, and still has its own local dashboard (schedule, cards, photo) like before.
+
+```
+ your phone/laptop                  pi-server                          pi-system
+ (on tailscale)        --->   control  :5055 (tailscale)   <--->   link :5056 (tailscale)
+ the internet  --> cloudflared --> public :8055 (127.0.0.1)          (the alarm)
+```
+
+- `http://pi-server:5055` the full page with the arm/disarm button. only reachable over tailscale
+- `http://127.0.0.1:8055` the read-only copy, on the pi itself. **point cloudflared here and nowhere
+  else.** it has no routes that change anything, and it leaves out the log (it has card ids)
+- the alarm pushes its state to the server whenever it changes, and the server also asks for it every
+  60 s, so a lost push or a reboot can't leave the page wrong for long. arm/disarm from the page gets
+  sent to the alarm right away, and if the alarm is down, again when it's back (a newer press replaces
+  an older one, and they're dropped after 10 min)
+- there's no login: anyone on our tailnet can arm and disarm. the control side refuses requests a web
+  page could fake (other sites, non-json posts, unknown host names), so a random website you visit
+  can't disarm it through your browser
+
+install it on pi-server (no sudo needed). it starts at boot and restarts itself if it dies:
+
+```
+server/install_service.sh                     # install (or update) and start
+systemctl --user status denied-server         # is it running
+journalctl --user-unit=denied-server -f       # what it prints
+systemctl --user restart denied-server        # after a git pull
+server/install_service.sh --remove            # take it out again
+```
+
+or run it by hand with `./run.sh server`. settings are environment variables, all optional, in
+`~/.config/denied-server.env` for the service (restart it after changing them):
+
+| environment variable | what it does |
+|---|---|
+| `SYSTEM_URL` | where the alarm's link is. default `http://pi-system:5056` |
+| `SYNC_INTERVAL` | seconds between the server's own checks on the alarm. default 60 |
+| `CONTROL_PORT` / `PUBLIC_PORT` | default 5055 / 8055 |
+| `CONTROL_HOST` | address(es) for the control side, comma separated. default: the pi's tailscale ones |
+| `SERVER_DATA` | the file it saves the last state + commands to. default `server/server.json` (gitignored) |
+
+the page is just `server/page/` (html, css, js). it's read on every request, so edit it however you
+like, no restart, just reload. the server only cares about the api, which the page gets everything from:
+
+| route | what it does |
+|---|---|
+| `GET /api/v1/state` | `alarm` (state, version, time, and on the control side the `log`), `reachable`, `last_seen`, `control` (false on the public side) and, control side only, `commands` |
+| `POST /api/v1/commands` | `{"action": "arm"}` or `"disarm"`. control side only, answers 202 straight away |
+
+the alarm isn't connected to the server yet (that's next). to try the server now, run the fake alarm
+on pi-system: `./run.sh test_link.py`, then use the page. Enter (or `kill -USR1`) flips it like a card.
+the alarm's side of the connection is `src/link.py`, which the real alarm will use.
+
+to go back to how things were before the server: `git switch main` (or the `pre-server` tag), and
+`server/install_service.sh --remove` on pi-server.
 
 ## rfid cards
 
@@ -166,6 +227,14 @@ moved to `src/cards.json.bad` and the list starts empty.
 | `src/output.py` | siren, and the rgb led (alert blinking, scan flashes) |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
+| `src/link.py` | the alarm's side of the connection to the dashboard server |
+| `src/tailnet.py` | serving on the tailscale address (waits for it at boot), and refusing requests a web page could fake |
+| `server/server.py` | the dashboard server for pi-server (starts the rest) |
+| `server/store.py` | what it remembers: the alarm's newest state and the arm/disarm commands (saved to `server/server.json`) |
+| `server/sync.py` | its one thread that talks to the alarm: pushes commands, checks the state every minute |
+| `server/web.py` | the public (read-only) and control apps |
+| `server/page/` | the server's page. edit it while it runs |
+| `server/install_service.sh` | installs the server as a systemd user service |
 | `camera_detection/` | the yolo11n.onnx model used by the camera |
 | `media/` | the siren sound |
 | `tests/` | regression tests with fake hardware |
