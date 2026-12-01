@@ -48,7 +48,7 @@ from output import AlertOutput, AuthOutput
 EXIT_DELAY = 10 # s after arming before thermal goes live
 TIME_FOR_VERIFY = CHECK_DURATION + 4 # +4 s for the webcam to open
 ALERT_DURATION = 30
-COOLDOWN_DURATION = 60
+COOLDOWN_DURATION = 30
 
 # sensor events. late ones (queued before the sensor was switched off) are stale
 SENSOR_EVENTS = (Event.TRIP, Event.CONFIRM, Event.CLEAR)
