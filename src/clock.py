@@ -9,17 +9,20 @@ overnight into the next morning. on_start() fires when the schedule becomes
 active and on_end() when it stops being active. If the program starts inside a
 window, on_start() fires right away, so a reboot at night does not leave the
 alarm disarmed.
+
+No polling: the thread sleeps until the next window start/end. set_schedule()
+wakes it to recompute. It also wakes every MAX_SLEEP s as a safety net (a Pi has
+no battery clock, so time can jump after boot).
 """
 
 import copy
 import json
 import threading
-import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCHEDULE_FILE = Path(__file__).resolve().parent / "schedule.json"
-CHECK_INTERVAL = 1  # seconds
+MAX_SLEEP = 300  # seconds; longest sleep, in case the clock jumps
 
 
 def _clean(windows):
@@ -48,6 +51,7 @@ class Clock:
         self.on_end = on_end
         self._path = Path(path)
         self._lock = threading.Lock()
+        self._wake = threading.Event() # wakes the thread early
         self._schedule = self._load()
         threading.Thread(target=self._run, name="clock", daemon=True).start()
 
@@ -59,7 +63,13 @@ class Clock:
         clean = _clean(windows)  # raises ValueError if invalid
         with self._lock:
             self._schedule = clean
-        self._path.write_text(json.dumps(clean, indent=2))
+        try:
+            # temp file + swap, so a crash can't leave half a file
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(clean, indent=2))
+            tmp.replace(self._path)
+        finally:
+            self._wake.set() # next change time may have moved
 
     def _load(self):
         try:
@@ -81,12 +91,51 @@ class Clock:
                     return True
         return False
 
+    # next window start/end after `now`, or None. not every boundary changes
+    # anything (windows can overlap), so _run re-checks _is_active() there
+    def _next_boundary(self, now):
+        best = None
+        with self._lock:
+            for w in self._schedule:
+                start_time = datetime.strptime(w["start"], "%H:%M").time()
+                end_time = datetime.strptime(w["end"], "%H:%M").time()
+                overnight = w["end"] < w["start"]
+                # from yesterday, so a running overnight window counts its end
+                for offset in range(-1, 8):
+                    day = now.date() + timedelta(days=offset)
+                    if day.weekday() not in w["days"]:
+                        continue
+                    start = datetime.combine(day, start_time)
+                    end = datetime.combine(day + timedelta(days=1 if overnight else 0), end_time)
+                    for moment in (start, end):
+                        if moment > now and (best is None or moment < best):
+                            best = moment
+        return best
+
+    # seconds to sleep (None = until woken)
+    def _sleep_time(self, now):
+        boundary = self._next_boundary(now)
+        if boundary is None:
+            return None
+        return min((boundary - now).total_seconds(), MAX_SLEEP)
+
     def _run(self):
         was_active = None
         while True:
-            active = self._is_active(datetime.now())
-            # No on_end() at startup: the alarm already starts disarmed.
-            if active != was_active and (active or was_active is not None):
-                (self.on_start if active else self.on_end)()
-            was_active = active
-            time.sleep(CHECK_INTERVAL)
+            try:
+                # clear before reading the schedule: a set_schedule() after this
+                # leaves the flag set, so the wait below returns immediately
+                self._wake.clear()
+                now = datetime.now()
+                active = self._is_active(now)
+                changed = active != was_active
+                # No on_end() at startup: the alarm already starts disarmed.
+                fire = changed and (active or was_active is not None)
+                was_active = active # first, so a failing callback can't refire forever
+                if fire:
+                    (self.on_start if active else self.on_end)()
+                delay = self._sleep_time(now)
+            except Exception as err:
+                print(f"Clock: error ({err}), retrying in 1 s")
+                delay = 1.0
+            self._wake.wait(delay)

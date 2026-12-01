@@ -18,7 +18,7 @@ Optional environment variables:
     NTFY_TOKEN    access token, if your server requires auth
     DASHBOARD_URL link opened when you tap the notification
 
-To test on its own: python3 notif.py
+To try it on its own: python3 test_notif.py
 """
 # pip install requests is needed for this to work
 
@@ -138,22 +138,3 @@ class Notifier:
             "had_image": image is not None,
             "kind": "push",
         })
-
-
-def main():
-    notifier = Notifier()
-    notifier.send("Test notification (no image)")
-    time.sleep(3)
-
-    try:
-        with open("detection.jpg", "rb") as f:  # produced by `python3 src/camera.py`
-            notifier.send("Test notification (with image)", f.read())
-    except FileNotFoundError:
-        print("No detection.jpg found, skipping the image test.")
-
-    time.sleep(5)  # give the daemon threads time to finish
-    print(list(notifier.history))
-
-
-if __name__ == "__main__":
-    main()

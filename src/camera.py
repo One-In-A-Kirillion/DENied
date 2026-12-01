@@ -1,13 +1,16 @@
 """Person detection for the alarm, using a webcam and the YOLO11n-pose model.
 
-    camera = Camera(on_confirm=..., on_clear=...)
+    camera = Camera(on_confirm=..., on_clear=..., on_error=...)
     camera.activate()     # returns immediately; checks in a background thread
     camera.deactivate()   # stops checking and releases the webcam
     camera.last_image()   # JPEG bytes of the confirmed person, or None
 
 Each activation calls at most one of on_confirm() or on_clear().
 
-To test the camera on its own: python3 src/camera.py
+If a check can't be done (webcam won't open, too few frames, crash) it never
+confirms. It prints the problem and calls on_error(message). No alert.
+
+To try it on its own (needs the webcam): python3 test_camera.py
 """
 
 import threading
@@ -22,16 +25,17 @@ MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo
 CAMERA_INDEX = 0
 MIN_CONFIDENCE = 0.5     # how sure the model must be that it sees a person
 FRAMES_TO_CONFIRM = 2    # frames in a row with a person before confirming
-CHECK_DURATION = 4.0     # seconds; keep below TIME_FOR_VERIFY in alarm.py
+CHECK_DURATION = 8.0     # seconds of looking, after the webcam opens (alarm.py builds TIME_FOR_VERIFY from it)
 IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
 
 
 class Camera:
-    def __init__(self, on_confirm, on_clear, index=CAMERA_INDEX, model_path=MODEL_PATH):
+    def __init__(self, on_confirm, on_clear, index=CAMERA_INDEX, model_path=MODEL_PATH, on_error=None):
         from ultralytics import YOLO
 
         self.on_confirm = on_confirm
         self.on_clear = on_clear
+        self.on_error = on_error # includes message
         self.index = index
 
         self._lock = threading.Lock()
@@ -93,7 +97,7 @@ class Camera:
         try:
             capture = cv2.VideoCapture(self.index)
             if not capture.isOpened():
-                print(f"Camera: could not open webcam {self.index}")
+                self._fail(stop, f"could not open webcam {self.index}")
                 return
 
             deadline = time.monotonic() + CHECK_DURATION
@@ -126,11 +130,28 @@ class Camera:
             # Otherwise stay quiet and let the alarm's own timeout decide.
             if frames_checked >= FRAMES_TO_CONFIRM and not saw_person:
                 self._report(stop, self.on_clear)
+            elif frames_checked < FRAMES_TO_CONFIRM:
+                # webcam not delivering or model too slow
+                self._fail(stop, f"only got {frames_checked} frame(s) in {CHECK_DURATION:.0f}s, "
+                                 "so nobody could be verified")
         except Exception as err:
-            print(f"Camera: check failed ({err})")
+            self._fail(stop, f"check crashed ({err})")
         finally:
             if capture is not None:
                 capture.release()
+
+    # check couldn't be done: print + on_error. skipped if stopped. never confirms
+    def _fail(self, stop, message):
+        with self._lock:
+            if stop.is_set():
+                return
+            print(f"Camera: {message}")
+            if self.on_error is None:
+                return
+            try:
+                self.on_error(f"Camera could not verify: {message}")
+            except Exception as err:
+                print(f"Camera: on_error failed ({err})")
 
     def _report(self, stop, callback, image=None):
         with self._lock:
@@ -138,32 +159,3 @@ class Camera:
                 return
             self._image = image
             callback()
-
-
-def main():
-    done = threading.Event()
-
-    def report(message):
-        print(message)
-        done.set()
-
-    camera = Camera(
-        on_confirm=lambda: report("CONFIRM: person detected"),
-        on_clear=lambda: report("CLEAR: no person detected"),
-    )
-    try:
-        print("Checking...", flush=True)
-        camera.activate()
-        if not done.wait(CHECK_DURATION + 2):
-            print("No result")
-    finally:
-        camera.deactivate()
-
-    image = camera.last_image()
-    if image is not None:
-        Path("detection.jpg").write_bytes(image)
-        print("Saved detection.jpg")
-
-
-if __name__ == "__main__":
-    main()

@@ -28,12 +28,13 @@ every input just drops an event in the queue and `AlarmSystem.run()` reads it.
 | state | what's going on | how it ends |
 |---|---|---|
 | DISARMED | nothing is watching | card / schedule / dashboard arms it |
-| ARMED | thermal sensor is on | a trip goes to VERIFYING. card / schedule / dashboard disarms |
-| VERIFYING | camera looks for a person (5 s) | person goes to ALERT, otherwise back to armed/disarmed |
+| ARMED | thermal sensor is on (10 s after you arm it, so you can walk away) | a trip goes to VERIFYING. card / schedule / dashboard disarms |
+| VERIFYING | camera looks for a person (12 s: 8 s of looking + a few to open the webcam) | person goes to ALERT, otherwise back to armed/disarmed |
 | ALERT | siren + led on, phone notified with a photo (30 s) | goes to COOLDOWN. card / dashboard disarms |
 | COOLDOWN | stays quiet so one intruder doesn't spam you (60 s) | back to armed/disarmed. card / dashboard disarms |
 
-the timings (`TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
+the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
+`TIME_FOR_VERIFY` is built from the camera's `CHECK_DURATION`, so change the camera's number and it follows.
 
 ## hardware (raspberry pi 4)
 
@@ -59,7 +60,13 @@ on the pi:
 ```
 sudo raspi-config        # turn on spi and i2c
 sudo apt install mpg123
-pip install gpiozero spidev smbus2 requests flask opencv-python numpy ultralytics
+pip install gpiozero spidev smbus2 requests flask ultralytics
+```
+
+`ultralytics` pulls in `opencv-python` (that's the `cv2` import) and `numpy` by itself, so you don't need to
+install them separately. (on a pi without a screen you can swap in `opencv-python-headless` if the normal one gives you trouble.)
+
+```
 ```
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
@@ -83,8 +90,15 @@ python3 main.py
 the dashboard comes up at http://127.0.0.1:5055. ctrl+c shuts everything down
 cleanly (rfid reader, thermal sensor, camera and alert all get closed).
 
-you can also try parts on their own (`python3 src/camera.py`, `python3 src/notif.py`,
-`python3 src/dashboard.py` for a demo without the pi).
+only `main.py` and the `test_*.py` files are runnable. the other files are components that just get
+imported. to try a part on its own, from `src`:
+
+| command | what it does |
+|---|---|
+| `python3 test_card_reader.py [--button-pin N]` | the rfid reader + card list, with a button (or Enter) to add/remove cards |
+| `python3 test_camera.py` | one camera check, saves `detection.jpg` if it sees a person |
+| `python3 test_notif.py` | sends test notifications to your phone |
+| `python3 test_dashboard.py` | the dashboard against a fake alarm (no pi needed) |
 
 ## rfid cards
 
@@ -105,13 +119,14 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 | file | what it does |
 |---|---|
 | `src/main.py` | starts everything and handles ctrl+c |
+| `src/test_*.py` | stand-alone runners for one part at a time (see above) |
 | `src/alarm.py` | the event queue + state machine |
 | `src/states.py` | the `State` and `Event` enums |
 | `src/rfid.py` | the card side: allowed list, scan loop, accept/reject/add/remove |
 | `src/mfrc522.py` | low level rc522 driver (spi registers, reading a card's uid) |
 | `src/thermal.py` | amg8833 thermal sensor, reports a trip when something warm moves |
 | `src/camera.py` | yolo person detection, reports confirm/clear |
-| `src/clock.py` | weekly arming schedule (saved in `schedule.json`) |
+| `src/clock.py` | weekly arming schedule (saved in `schedule.json`). sleeps until the next window start/end and gets woken when the schedule is edited |
 | `src/output.py` | siren/alert led, and the green/red scan leds |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
@@ -125,8 +140,18 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 tested on a laptop with a fake reader. `mfrc522.py` (and `spidev`) only gets imported when no
 reader is passed in.
 
+## when things go wrong
+
+- **camera can't verify** (webcam won't open, no frames, a crash): no alert goes out. it's written to the
+  dashboard log as "Camera could not verify: ..."
+- **thermal sensor can't be read, or the room never holds still for a minute**: also written to the dashboard
+  log, once per problem
+- the thermal code is built for readings that wobble up to `SENSOR_JITTER_C` (0.5 C) when nothing is moving.
+  if your sensor is steadier you can lower that number in `thermal.py` to make it more sensitive
+
 ## status
 
 - the rfid reader (both `mfrc522.py` and `rfid.py`), the new events and the cleanup code are written but have not been tested on the pi yet
 - the dashboard doesn't have buttons for adding/removing cards yet (`manage_next_card()` isn't hooked up to anything)
 - add/remove card events are logged but don't flash the leds yet
+- the thermal and camera timing/thresholds are tested against fake sensors only. the real numbers (jitter, how fast yolo runs, how long the webcam takes to open) need checking on the pi

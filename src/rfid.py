@@ -1,41 +1,31 @@
-"""the card side of the alarm: who's allowed in, and what to do when a card shows up
+"""card side of the alarm: who's allowed, and what to do when a card shows up
 
-(heads up: the documentation in this file, like this header and the big
-explainer comments, was made with the help of AI. the small comments are ours)
+(documentation in this file was made with the help of AI. small comments are ours)
 
-this file doesn't touch the hardware. it asks an MFRC522 (see mfrc522.py) for
-cards in a background thread and decides what each one means.
+no hardware in here. a background thread asks an MFRC522 (mfrc522.py) for cards.
 
-how alarm.py uses it:
     rfid = RFID(on_accept=..., on_reject=..., on_add=..., on_remove=...)
-    rfid.start()             # the reader doesn't scan until you start it
-    rfid.manage_next_card()  # next card scanned gets added/removed instead
-    rfid.close()             # stops scanning and closes the reader
+    rfid.start()             # doesn't scan until started
+    rfid.manage_next_card()  # next card gets added/removed instead
+    rfid.close()
 
-all four callbacks get the card's uid (bytes) as their only argument. they run
-on the scan thread, so keep them quick. alarm.py just drops an event in its
-queue, which is fine.
-    on_accept: card is on the allowed list
-    on_reject: card is NOT on the allowed list
-    on_add / on_remove: manage mode was on, and the card got added to / removed from the list
+callbacks get the uid (bytes). they run on the scan thread, so keep them quick.
+    on_accept: on the allowed list       on_reject: not on the list
+    on_add / on_remove: manage mode, card added to / removed from the list
 
-the scan loop asks the reader for a card about every 0.1 seconds. a card that
-stays on the reader gets read every time, so SCAN_COOLDOWN swallows the repeats.
-you have to take the card away for a bit to scan again.
+scan loop: asks for a card every ~0.1s. a held card reads every time, so
+SCAN_COOLDOWN swallows repeats. take the card away to scan again.
 
-manage mode: manage_next_card() opens a window of MANAGE_TIMEOUT seconds. the next
-card scanned in that window toggles on/off the allowed list (add if unknown,
-remove if known) instead of being accepted/rejected. if nobody scans, it just expires.
+manage mode: manage_next_card() opens a MANAGE_TIMEOUT s window. next card in it
+toggles on/off the list (unknown = add, known = remove). expires silently.
 
-the allowed list lives in cards.json (next to this file) as hex strings, and gets
-rewritten every time it changes. cards.json is in .gitignore on purpose.
+allowed list: cards.json next to this file, hex strings, rewritten on every change
+(gitignored on purpose).
 
-errors: a failed read (or a callback blowing up) gets printed and the loop
-retries after a second, it doesn't kill the scanning.
+errors: a failed read or a callback raising gets printed, loop retries after 1s.
 
-testing without a pi: RFID takes an optional reader=..., which can be anything
-with scan_once() and close() methods. mfrc522.py (and spidev) only gets imported
-when you don't pass one, so this file loads fine on a laptop.
+testing: RFID(reader=...) takes anything with scan_once() and close(). mfrc522
+(and spidev) is only imported if you don't pass one, so this loads on a laptop.
 """
 
 import json
@@ -60,9 +50,7 @@ SCAN_INTERVAL = 0.1
 SCAN_COOLDOWN = 0.5 # to prevent repeated scanning of same card
 MANAGE_TIMEOUT = 10 # seconds manage mode waits for a card before giving up
 
-# the thing alarm.py talks to: start(), close(), manage_next_card() and toggle_uid()
-# order of things in here: setup -> handling a scanned card -> the scan loop ->
-# start/close -> manage mode -> card list stuff
+# what alarm.py talks to: start(), close(), manage_next_card(), toggle_uid()
 class RFID:
     def __init__(self, on_accept, on_reject, on_add, on_remove, reader=None):
         self.allowed_uids = self._load_uids()
@@ -155,9 +143,8 @@ class RFID:
 
         self.reader.close()
 
-    # turns on manage mode for MANAGE_TIMEOUT seconds. the next card scanned
-    # gets toggled on/off the allowed list, and you hear about it through on_add / on_remove
-    # (calling it again just restarts the timer)
+    # next card scanned gets toggled on/off the list (on_add / on_remove), for MANAGE_TIMEOUT s
+    # calling again restarts the timer
     def manage_next_card(self):
         with self.lock:
             self._manage_deadline = time.monotonic() + MANAGE_TIMEOUT

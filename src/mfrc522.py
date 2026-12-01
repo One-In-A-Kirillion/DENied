@@ -1,35 +1,28 @@
-"""low level driver for the RC522 (MFRC522 chip): spi registers and talking to cards
+"""low level RC522 (MFRC522 chip) driver: spi registers + talking to cards
 
-(heads up: the documentation in this file, like this header and the big
-explainer comments, was made with the help of AI. the small comments are ours)
+(documentation in this file was made with the help of AI. small comments are ours)
 
-this file only knows about the chip and the cards. it has no idea about alarms,
-allowed cards or callbacks, that's all in rfid.py.
+only knows chip and cards. alarms, allowed lists and callbacks are in rfid.py.
 
-how rfid.py uses it:
-    reader = MFRC522()       # resets the chip and turns the antenna on
-    reader.scan_once()       # bytes uid of a card on the reader, or None
-    reader.close()           # antenna off, chip held in reset, frees the pins
+    reader = MFRC522()   # resets chip, antenna on
+    reader.scan_once()   # uid bytes of a card on the reader, or None
+    reader.close()       # antenna off, chip held in reset, pins freed
 
-scan_once() does a whole round of talking to the card:
-    1. send WUPA ("anybody there?"), a card in range answers with 2 bytes
-    2. anticollision + select to read the uid (loops over cascade levels for 7 and 10 byte uids)
-    3. send HALT so the card stops answering until it gets woken again
-a card that stays on the reader gets read again on the next call (that's what WUPA
-is for), so whoever calls this has to deal with the repeats.
-only call it from one thread at a time, nothing in here is locked.
+scan_once() = one round:
+    1. WUPA ("anybody there?"), card answers with 2 bytes
+    2. anticollision + select -> uid (cascade levels handle 7 and 10 byte uids)
+    3. HALT, so the card goes quiet until woken
+a card left on the reader is read again next call (WUPA wakes halted cards), so
+the caller handles repeats. not thread safe: one caller at a time.
 
-errors: no chip at all (wiring or spi turned off) raises RuntimeError when you
-make the MFRC522 object. a bad spi transfer raises OSError out of scan_once().
-a card that just doesn't answer properly is not an error, you just get None.
+errors: no chip (wiring / spi off) raises RuntimeError in MFRC522(). a bad spi
+transfer raises OSError from scan_once(). an unreadable card just gives None.
 
-wiring (BCM numbers, spi bus 0 / chip select 0):
-    SDA -> GPIO8 (CE0)      SCK  -> GPIO11     MOSI -> GPIO10    MISO -> GPIO9
-    IRQ -> GPIO24           RST  -> GPIO25     3.3V -> 3.3V      GND  -> GND
-    (3.3V ONLY, the RC522 doesn't like 5V)
+wiring (BCM, spi bus 0 / CE0):
+    SDA -> GPIO8   SCK -> GPIO11   MOSI -> GPIO10   MISO -> GPIO9
+    IRQ -> GPIO24  RST -> GPIO25   3.3V -> 3.3V     GND -> GND   (3.3V ONLY, not 5V)
 
-setup on the pi: turn on spi (sudo raspi-config), then
-    pip install spidev gpiozero
+pi setup: enable spi (raspi-config), pip install spidev gpiozero
 """
 
 import threading
@@ -93,10 +86,7 @@ def crc_a(data):
         crc = (crc >> 8) ^ (byte << 8) ^ (byte << 3) ^ (byte >> 4)
     return [crc & 0xFF, crc >> 8]
 
-# talks to one RC522 chip. the only public methods are scan_once() and close(),
-# everything with an underscore is the low level chip stuff
-# order of things in here: spi register helpers -> chip setup -> talking to cards
-# (transceive, request, read uid, halt) -> scan_once -> close
+# one RC522 chip. public: scan_once(), close(). underscore stuff is chip internals
 class MFRC522:
     def __init__(self, reset_pin=RESET_PIN, irq_pin=IRQ_PIN):
         # configuring spi (why doesn't gpiozero handle this)
@@ -330,18 +320,15 @@ class MFRC522:
             uid += data[1:4]
         return None
 
-    # puts the selected card to sleep (HLTA = 0x50, 0x00 + crc)
-    # a card that accepted the halt says NOTHING back, so the timeout is the good outcome.
-    # anything else gets printed. the card only wakes back up for a WUPA, which is
-    # why _request sends WUPA and not REQA
+    # HLTA = 0x50, 0x00 + crc. a halted card answers nothing, so TIMEOUT = success.
+    # it only wakes for WUPA, hence _request sends WUPA not REQA
     def _send_halt(self):
         halt_frame = [HALT, 0x00]
         status, response, last_bits = self._transceive(halt_frame + crc_a(halt_frame))
         if status is not TransceiveStatus.TIMEOUT:
             print(f"unusual reponse: {status}")
 
-    # one full round: is there a card, what's its uid, then put it to sleep.
-    # gives back the uid as bytes, or None if nothing (or nothing readable) is there
+    # one round: card there? -> uid -> halt. uid bytes or None
     def scan_once(self):
         return self._read_uid() if self._request() else None
 

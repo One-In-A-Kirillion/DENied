@@ -1,43 +1,36 @@
 """the brain, made from a queue and a state machine
-
 how it works:
-    everything that can happen (card scans, sensor trips, the schedule, dashboard
-    buttons, timeouts) becomes an Event dropped in self.events. each input's
-    callback just does events.put(...) so none of them can stall the alarm.
-    run() is a loop: every state has a do_<state>() function that waits on the
-    queue and returns the NEXT state when something it cares about shows up.
-    events a state doesn't care about are just ignored.
+    everything that happens (card scan, sensor trip, schedule, dashboard, timeout)
+    becomes an Event in self.events. input callbacks just events.put(...), so
+    they can't stall the alarm. run() loops over do_<state>() functions, each
+    waits on the queue and returns the next state. events a state doesn't
+    care about are ignored.
 
 states:
-    DISARMED   nothing is watching. card, schedule start or dashboard -> ARMED
-    ARMED      thermal sensor is on. a trip -> VERIFYING.
-               card, schedule end or dashboard -> DISARMED
-    VERIFYING  camera looks for a person for TIME_FOR_VERIFY seconds.
-               person confirmed -> ALERT. no person / out of time -> back to idle_state().
-               card or dashboard disarm -> DISARMED
-    ALERT      siren + led on, phone notification with the photo goes out.
-               after ALERT_DURATION -> COOLDOWN. card or dashboard disarm -> DISARMED
-    COOLDOWN   stays quiet for COOLDOWN_DURATION so one intruder doesn't spam you,
-               then idle_state(). card or dashboard disarm -> DISARMED
+    DISARMED   nothing watching. card / schedule / dashboard -> ARMED
+    ARMED      thermal on (EXIT_DELAY s after arming, so you can leave).
+               trip -> VERIFYING. card / schedule / dashboard -> DISARMED
+    VERIFYING  camera looks for a person, TIME_FOR_VERIFY s (camera's CHECK_DURATION
+               + a few s to open the webcam). person -> ALERT, else idle_state().
+               card / dashboard -> DISARMED
+    ALERT      siren + led, phone notification with photo. ALERT_DURATION s -> COOLDOWN.
+               card / dashboard -> DISARMED
+    COOLDOWN   quiet for COOLDOWN_DURATION s, then idle_state().
+               card / dashboard -> DISARMED
 
-should_arm / idle_state():
-    schedule and dashboard events set should_arm even when we're busy (verifying,
-    alert, cooldown). when those states end they go to idle_state(), which is
-    ARMED if should_arm else DISARMED, so the latest request wins.
-    a card scan flips it: scanning while DISARMED means arm, any other state means disarm.
+idle_state(): schedule and dashboard events set should_arm even while busy.
+    when a timed state ends it returns ARMED if should_arm else DISARMED.
+    a card scan sets it: scanned while DISARMED = arm, any other state = disarm.
 
-rfid events (the reader is in rfid.py):
-    RFID_ACCEPT flashes green and arms/disarms. RFID_REJECT flashes red.
-    RFID_ADD / RFID_REMOVE are from manage mode. every one of them is also
-    logged to the dashboard through the notifier, with the card's uid.
+rfid events: ACCEPT arms/disarms + green flash, REJECT red flash. ADD/REMOVE come
+    from manage mode. all four get logged to the dashboard with the uid.
 
-stale events: a sensor can queue an event right before it gets switched off. when
-ARMED and VERIFYING start we flush() old TRIP / CONFIRM / CLEAR events, otherwise
-a leftover confirm would set off the alert instantly. scans, schedule and dashboard
-events are never thrown away.
+stale events: a sensor can queue an event just before it's switched off. ARMED and
+    VERIFYING flush() old TRIP/CONFIRM/CLEAR on entry (a leftover confirm would
+    set off the alert). other events are never thrown away.
 
-shutdown: ctrl+c (handled in main.py) ends run(), and its finally calls shutdown(),
-which closes the rfid reader and thermal sensor and switches the camera and alert off.
+shutdown: ctrl+c (main.py) ends run(); its finally runs shutdown(), which closes
+    rfid + thermal and switches camera + alert off.
 """
 
 from queue import Empty, SimpleQueue
@@ -47,16 +40,16 @@ from notif import Notifier
 from states import State, Event
 from rfid import RFID
 from thermal import Thermal
-from camera import Camera
+from camera import Camera, CHECK_DURATION
 from clock import Clock
 from output import AlertOutput, AuthOutput
 
-TIME_FOR_VERIFY = 5
+EXIT_DELAY = 10 # s after arming before thermal goes live
+TIME_FOR_VERIFY = CHECK_DURATION + 4 # +4 s for the webcam to open
 ALERT_DURATION = 30
 COOLDOWN_DURATION = 60
 
-# events that come from the sensors. if they show up late (queued before a sensor
-# got deactivated) they're stale and need to be thrown out
+# sensor events. late ones (queued before the sensor was switched off) are stale
 SENSOR_EVENTS = (Event.TRIP, Event.CONFIRM, Event.CLEAR)
 
 class AlarmSystem:
@@ -64,6 +57,7 @@ class AlarmSystem:
         self.events = SimpleQueue()
         self.state = State.DISARMED
         self.should_arm = False
+        self.previous_state = State.DISARMED # state we were in before the current one
         
         # inputs
         self.rfid = RFID(
@@ -74,10 +68,12 @@ class AlarmSystem:
         )
         self.camera = Camera(
             on_confirm=self._make_event_listener(Event.CONFIRM),
-            on_clear=self._make_event_listener(Event.CLEAR)
+            on_clear=self._make_event_listener(Event.CLEAR),
+            on_error=self._log_problem
         )
         self.thermal = Thermal(
-            on_trip=self._make_event_listener(Event.TRIP)
+            on_trip=self._make_event_listener(Event.TRIP),
+            on_error=self._log_problem
         )
         self.clock = Clock(
             on_start=self._make_event_listener(Event.SCHEDULED_ARM),
@@ -126,18 +122,19 @@ class AlarmSystem:
     def _make_event_listener(self, event):
         return lambda *_: self.events.put(event)
 
-    # same as above, but for rfid: logs the card to the dashboard, then queues the event
-    # rfid callbacks get the card's uid, which the plain listener just throws away
+    # sensor problems: dashboard log only, never an alert
+    def _log_problem(self, message):
+        self.notifier.log(message, title="Sensor problem")
+
+    # rfid version: logs the card (uid) to the dashboard, then queues the event
     def _make_card_listener(self, event, message):
         def listener(uid):
             self.notifier.log(f"{message} ({uid.hex(' ').upper()})")
             self.events.put(event)
         return listener
 
-    # throws out every queued event of the given types and keeps the rest
-    # (only the main loop reads from the queue, so nothing gets read mid-flush.
-    # an event that lands during the flush might end up ahead of a kept one,
-    # which is fine since none of the events we keep depend on order)
+    # drop queued events of these types, keep the rest. order of kept ones vs
+    # events arriving mid-flush can change, which doesn't matter here
     def flush(self, *stale):
         keep = []
         while True:
@@ -172,12 +169,12 @@ class AlarmSystem:
 
                 print(f"{self.state.name} -> {next_state.name}")
 
+                self.previous_state = self.state
                 self.state = next_state
         finally:
             self.shutdown()
 
-    # closes everything that holds hardware. each step is separate so that
-    # one failing doesn't stop the rest from being cleaned up
+    # close hardware. separate steps, so one failing doesn't stop the rest
     def shutdown(self):
         for name, cleanup in (
             ("rfid", self.rfid.close),
@@ -203,11 +200,26 @@ class AlarmSystem:
 
     def do_armed(self):
         self.flush(*SENSOR_EVENTS) # old trips from last time shouldn't count
-        self.thermal.activate()
+
+        # exit delay only when just armed (from DISARMED), not after a false alarm.
+        # thermal is off until then, but cards/schedule/dashboard still work
+        delay = EXIT_DELAY if self.previous_state == State.DISARMED else 0
+        live_at = time.monotonic() + delay
+        watching = False
 
         try:
             while True:
-                event = self.wait_for_event()
+                # this section allows for exit delay in loop
+                timeout = None
+                if not watching:
+                    remaining = live_at - time.monotonic()
+                    if remaining <= 0:
+                        self.thermal.activate()
+                        watching = True
+                    else:
+                        timeout = remaining
+
+                event = self.wait_for_event(timeout)
                 match event:
                     case Event.SCHEDULED_DISARM:
                         return State.DISARMED

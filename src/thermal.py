@@ -45,6 +45,7 @@ from smbus2 import SMBus
 # SETTINGS  --  the values you might want to tune
 # =============================================================================
 
+<<<<<<< Updated upstream
 # How many degrees ONE pixel must change between two pictures to count as
 # "changed".
 #   More sensitive (catch smaller or slower movement)? LOWER it: 0.7, 0.5.
@@ -52,6 +53,19 @@ from smbus2 import SMBus
 # The readings jitter a little even when nothing moves, so going much below
 # 0.5 will probably cause false trips. Tune it by testing.
 MOTION_THRESHOLD_C = 1.75
+=======
+# How much readings wobble by themselves in a quiet room, deg C. Everything
+# below is sized for this. Steadier sensor: lower it (more sensitive).
+# Noisier: raise it. (Measure: watch one pixel for 30 s.)
+SENSOR_JITTER_C = 0.5
+
+# Degrees ONE pixel must change between two pictures to count as "changed".
+# Must be well above the jitter (a difference of two noisy readings wobbles
+# more than one). At 6x a quiet room never looks like movement; a person
+# changes their pixels by many degrees. More sensitive: lower it, but not
+# below ~4x the jitter.
+MOTION_THRESHOLD_C = 6 * SENSOR_JITTER_C
+>>>>>>> Stashed changes
 
 # How many pixels (out of 64) must change at the same time to count as motion.
 #   1 = a single pixel is enough (very twitchy). 2 = a good starting point
@@ -98,6 +112,9 @@ RECALIBRATE_EVERY_S = 300
 # warm appears.
 CONFIRM_WINDOW_S = 3.0
 
+# Seconds without a quiet look before warning that the sensor isn't watching.
+QUIET_WARNING_AFTER_S = 60
+
 
 # =============================================================================
 # END OF SETTINGS
@@ -123,18 +140,24 @@ FRAME_PERIOD_S = 0.1          # the sensor takes 10 pictures per second
 
 
 class Thermal:
-    def __init__(self, on_trip, bus=1, addr=0x69):
+    def __init__(self, on_trip, bus=1, addr=0x69, on_error=None):
         """
         on_trip -- the function to call (with no arguments) when something warm
                    moves in front of the sensor. alarm.py passes a function that
                    puts a TRIP event on its queue.
         bus     -- which I2C bus the sensor is on. 1 = the Pi's normal one (pins
                    3 and 5), matching the wiring above.
+        on_error -- optional, called with a message when the sensor has a problem
+                   (can't be read, room never quiet). Once per problem.
         addr    -- the sensor's I2C address. 0x69 is the default for the Adafruit
                    board; use 0x68 only if you changed its address jumper.
                    ("i2cdetect -y 1" in the RPi terminal shows what your Pi sees.)
         """
         self.on_trip = on_trip
+        self.on_error = on_error
+        self._read_failing = False       # sensor unreadable right now (report once)
+        self._not_quiet_since = None     # when the room stopped being quiet (None = fine)
+        self._not_quiet_warned = False
         self.bus = SMBus(bus)
         self.addr = addr
         self._thread = None
@@ -185,13 +208,18 @@ class Thermal:
         """Watches until it trips (calls on_trip once, then ends) or deactivate() is called."""
         while not self._stop.is_set():
             try:
-                if self._watch():
+                tripped = self._watch()
+                self._read_failing = False   # a full pass worked
+                if tripped:
                     self.on_trip()
                     return
             except OSError as err:
                 # A momentary I2C glitch (for example a loose jumper wire):
                 # report it, wait a second and start watching again.
                 print("Thermal: sensor read failed ({}). Retrying in 1 s.".format(err))
+                if not self._read_failing:
+                    self._read_failing = True
+                    self._report("Thermal sensor can't be read ({}). Retrying, but the alarm is blind until it works.".format(err))
                 self._stop.wait(1.0)
 
     def _watch(self):
@@ -203,7 +231,11 @@ class Thermal:
         """
         hottest = self._quiet_room_hottest_pixel()
         if hottest is None:              # told to stop, or something was moving
+            if not self._stop.is_set():
+                self._note_not_quiet()
             return False
+        self._not_quiet_since = None
+        self._not_quiet_warned = False
         limit = TRIGGER_TEMP_C if TRIGGER_TEMP_C is not None else hottest + TRIGGER_MARGIN_C
 
         self.set_interrupt_levels(limit)
@@ -213,6 +245,28 @@ class Thermal:
             return False                 # nothing happened (or told to stop)
 
         return self._movement_within(CONFIRM_WINDOW_S)
+
+    def _note_not_quiet(self):
+        """
+        Room wouldn't hold still. After QUIET_WARNING_AFTER_S of that, warn once:
+        sensor too noisy for MOTION_THRESHOLD_C, or something keeps moving.
+        """
+        now = time.monotonic()
+        if self._not_quiet_since is None:
+            self._not_quiet_since = now
+        elif not self._not_quiet_warned and now - self._not_quiet_since >= QUIET_WARNING_AFTER_S:
+            self._not_quiet_warned = True
+            self._report("Thermal sensor can't get a quiet look at the room, so it isn't watching. "
+                         "Something keeps moving in view, or the readings are noisier than "
+                         "SENSOR_JITTER_C ({} C).".format(SENSOR_JITTER_C))
+
+    def _report(self, message):
+        print(message)
+        if self.on_error is not None:
+            try:
+                self.on_error(message)
+            except Exception as err:
+                print("Thermal: on_error failed ({})".format(err))
 
     def _quiet_room_hottest_pixel(self):
         """

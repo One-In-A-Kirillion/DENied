@@ -7,7 +7,7 @@
 Set the DASHBOARD_PASSWORD environment variable to require a login (any
 username). Do this before making the dashboard reachable from other machines.
 
-To try it without the camera or Pi:  python3 dashboard.py
+To try it without the camera or Pi:  python3 test_dashboard.py
 """
 
 import hmac
@@ -17,7 +17,7 @@ import time
 
 from flask import Flask, Response, jsonify, request
 
-from states import Event, State
+from states import Event
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -274,6 +274,7 @@ def start_dashboard(alarm, host="127.0.0.1", port=5055):
         daemon=True,
     ).start()
     print(f"Dashboard: http://{host}:{port}")
+<<<<<<< Updated upstream
 
 
 def _demo():
@@ -316,3 +317,5 @@ def _demo():
 
 if __name__ == "__main__":
     _demo()
+=======
+>>>>>>> Stashed changes
