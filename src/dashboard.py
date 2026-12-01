@@ -231,13 +231,14 @@ def create_app(alarm):
 
     @app.post("/api/toggle")
     def toggle():
-        # the page says which direction it wants, and we send an explicit
-        # arm/disarm event, so a stale page can't flip the alarm the wrong way
+        # Explicit arm/disarm events, so a stale page can't flip the alarm the wrong way.
         want = (request.get_json(silent=True) or {}).get("want")
         if want == "arm":
             alarm.events.put(Event.DASHBOARD_ARM)
+            alarm.notifier.log("Armed from dashboard")
         elif want == "disarm":
             alarm.events.put(Event.DASHBOARD_DISARM)
+            alarm.notifier.log("Disarmed from dashboard")
         return jsonify(state=alarm.state.name)
 
     @app.get("/photo.jpg")
@@ -292,13 +293,12 @@ def _demo():
     def fake_state_machine():
         while True:
             event = alarm.events.get()
-            if event == Event.RFID_ACCEPT:
-                alarm.state = State.ARMED if alarm.state == State.DISARMED else State.DISARMED
-            elif event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
+            if event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
                 alarm.state = State.ARMED
             elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
                 alarm.state = State.DISARMED
-            alarm.notifier.log(f"Alarm {alarm.state.name.lower()}")
+            if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM):
+                alarm.notifier.log(f"Schedule set alarm to {alarm.state.name.lower()}")
 
     threading.Thread(target=fake_state_machine, daemon=True).start()
 
@@ -308,7 +308,7 @@ def _demo():
         with open("detection.jpg", "rb") as f:
             alarm.notifier.send("Demo alert", f.read())
     except FileNotFoundError:
-        alarm.notifier.log("Demo alert (no photo)")
+        alarm.notifier.send("Demo alert (no photo)")
 
     start_dashboard(alarm)
     threading.Event().wait()  # keep running until Ctrl+C
