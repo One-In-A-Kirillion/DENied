@@ -18,19 +18,28 @@ no battery clock, so time can jump after boot).
 import copy
 import json
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, TypedDict
 
 SCHEDULE_FILE = Path(__file__).resolve().parent / "schedule.json"
 MAX_SLEEP = 300  # seconds; longest sleep, in case the clock jumps
 
 
-def _clean(windows):
+class Window(TypedDict):
+    days: list[int]
+    start: str # "HH:MM"
+    end: str
+
+
+def _clean(windows: Any) -> list[Window]:
     """Validate a list of windows and return them in a standard form."""
     if not isinstance(windows, list):
         raise ValueError("schedule must be a list")
-    clean = []
-    for w in windows:
+    raw: list[Any] = windows # type: ignore[reportUnknownVariableType]
+    clean: list[Window] = []
+    for w in raw:
         try:
             days = sorted({int(d) for d in w["days"]})
             start = datetime.strptime(w["start"], "%H:%M").strftime("%H:%M")
@@ -46,20 +55,20 @@ def _clean(windows):
 
 
 class Clock:
-    def __init__(self, on_start, on_end, path=SCHEDULE_FILE):
+    def __init__(self, on_start: Callable[[], None], on_end: Callable[[], None], path: Path | str = SCHEDULE_FILE) -> None:
         self.on_start = on_start
         self.on_end = on_end
         self._path = Path(path)
         self._lock = threading.Lock()
         self._wake = threading.Event() # wakes the thread early
-        self._schedule = self._load()
+        self._schedule: list[Window] = self._load()
         threading.Thread(target=self._run, name="clock", daemon=True).start()
 
-    def get_schedule(self):
+    def get_schedule(self) -> list[Window]:
         with self._lock:
             return copy.deepcopy(self._schedule)
 
-    def set_schedule(self, windows):
+    def set_schedule(self, windows: Any) -> None:
         clean = _clean(windows)  # raises ValueError if invalid
         with self._lock:
             self._schedule = clean
@@ -71,13 +80,13 @@ class Clock:
         finally:
             self._wake.set() # next change time may have moved
 
-    def _load(self):
+    def _load(self) -> list[Window]:
         try:
             return _clean(json.loads(self._path.read_text()))
         except (OSError, ValueError):
             return []
 
-    def _is_active(self, now):
+    def _is_active(self, now: datetime) -> bool:
         t = now.strftime("%H:%M")
         today = now.weekday()
         yesterday = (today - 1) % 7
@@ -93,8 +102,8 @@ class Clock:
 
     # next window start/end after `now`, or None. not every boundary changes
     # anything (windows can overlap), so _run re-checks _is_active() there
-    def _next_boundary(self, now):
-        best = None
+    def _next_boundary(self, now: datetime) -> datetime | None:
+        best: datetime | None = None
         with self._lock:
             for w in self._schedule:
                 start_time = datetime.strptime(w["start"], "%H:%M").time()
@@ -113,13 +122,13 @@ class Clock:
         return best
 
     # seconds to sleep (None = until woken)
-    def _sleep_time(self, now):
+    def _sleep_time(self, now: datetime) -> float | None:
         boundary = self._next_boundary(now)
         if boundary is None:
             return None
         return min((boundary - now).total_seconds(), MAX_SLEEP)
 
-    def _run(self):
+    def _run(self) -> None:
         was_active = None
         while True:
             try:

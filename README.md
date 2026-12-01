@@ -40,7 +40,7 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 
 | part | connection |
 |---|---|
-| RC522 rfid reader | SDA GPIO8 (CE0), SCK GPIO11, MOSI GPIO10, MISO GPIO9, IRQ GPIO24, RST GPIO25, 3.3V, GND |
+| RC522 rfid reader | SDA GPIO8 (CE0), SCK GPIO11, MOSI GPIO10, MISO GPIO9, IRQ GPIO22, RST GPIO25, 3.3V, GND |
 | AMG8833 thermal sensor | I2C bus 1: SDA pin 3, SCL pin 5, Vin pin 1 (3.3V), GND pin 6 |
 | alert led | GPIO5 |
 | buzzer (only if `SPEAKER_SET = False` in `output.py`) | GPIO17 |
@@ -140,14 +140,26 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 tested on a laptop with a fake reader. `mfrc522.py` (and `spidev`) only gets imported when no
 reader is passed in.
 
+## typing (please keep it up)
+
+everything in `src/` has type annotations, so hovering anything in vs code shows a real type (never `Unknown`)
+and mistakes get caught while you type. when you add or change code:
+
+- annotate every function: parameters and the return type (`-> None` too). callbacks get a `Callable`,
+  like `Callable[[bytes], None]` for "takes a card uid, returns nothing"
+- annotate attributes that start empty, like `self.thread: threading.Thread | None = None`
+- libraries with no type hints (gpiozero, spidev) have small stubs in `typings/`. if you use a new function
+  from one of them, add it to the stub. that's the only way to keep it from showing `Unknown`
+- `pyrightconfig.json` turns on strict checking. the problems panel in vs code (pylance) should stay empty.
+  you can also run `pip install basedpyright` then `basedpyright` in the repo root
+
 ## when things go wrong
 
 - **camera can't verify** (webcam won't open, no frames, a crash): no alert goes out. it's written to the
   dashboard log as "Camera could not verify: ..."
 - **thermal sensor can't be read, or the room never holds still for a minute**: also written to the dashboard
   log, once per problem
-- the thermal code is built for readings that wobble up to `SENSOR_JITTER_C` (0.5 C) when nothing is moving.
-  if your sensor is steadier you can lower that number in `thermal.py` to make it more sensitive
+- the thermal motion settings (`MOTION_THRESHOLD_C`, `MIN_PIXELS_CHANGED` in `thermal.py`) were tuned on the real sensor
 
 ## status
 

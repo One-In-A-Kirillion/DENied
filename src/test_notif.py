@@ -14,7 +14,7 @@ import time
 from notif import Notifier
 
 
-def main():
+def main() -> None:
     notifier = Notifier()
     notifier.send("Test notification (no image)")
     time.sleep(3)

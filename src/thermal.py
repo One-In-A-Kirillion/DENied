@@ -37,6 +37,7 @@
 import time
 import threading
 from collections import deque
+from collections.abc import Callable
 
 from smbus2 import SMBus
 
@@ -45,7 +46,6 @@ from smbus2 import SMBus
 # SETTINGS  --  the values you might want to tune
 # =============================================================================
 
-<<<<<<< Updated upstream
 # How many degrees ONE pixel must change between two pictures to count as
 # "changed".
 #   More sensitive (catch smaller or slower movement)? LOWER it: 0.7, 0.5.
@@ -53,19 +53,6 @@ from smbus2 import SMBus
 # The readings jitter a little even when nothing moves, so going much below
 # 0.5 will probably cause false trips. Tune it by testing.
 MOTION_THRESHOLD_C = 1.75
-=======
-# How much readings wobble by themselves in a quiet room, deg C. Everything
-# below is sized for this. Steadier sensor: lower it (more sensitive).
-# Noisier: raise it. (Measure: watch one pixel for 30 s.)
-SENSOR_JITTER_C = 0.5
-
-# Degrees ONE pixel must change between two pictures to count as "changed".
-# Must be well above the jitter (a difference of two noisy readings wobbles
-# more than one). At 6x a quiet room never looks like movement; a person
-# changes their pixels by many degrees. More sensitive: lower it, but not
-# below ~4x the jitter.
-MOTION_THRESHOLD_C = 6 * SENSOR_JITTER_C
->>>>>>> Stashed changes
 
 # How many pixels (out of 64) must change at the same time to count as motion.
 #   1 = a single pixel is enough (very twitchy). 2 = a good starting point
@@ -140,7 +127,13 @@ FRAME_PERIOD_S = 0.1          # the sensor takes 10 pictures per second
 
 
 class Thermal:
-    def __init__(self, on_trip, bus=1, addr=0x69, on_error=None):
+    def __init__(
+        self,
+        on_trip: Callable[[], None],
+        bus: int = 1,
+        addr: int = 0x69,
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
         """
         on_trip -- the function to call (with no arguments) when something warm
                    moves in front of the sensor. alarm.py passes a function that
@@ -156,11 +149,11 @@ class Thermal:
         self.on_trip = on_trip
         self.on_error = on_error
         self._read_failing = False       # sensor unreadable right now (report once)
-        self._not_quiet_since = None     # when the room stopped being quiet (None = fine)
+        self._not_quiet_since: float | None = None     # when the room stopped being quiet (None = fine)
         self._not_quiet_warned = False
         self.bus = SMBus(bus)
         self.addr = addr
-        self._thread = None
+        self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
         self.bus.write_byte_data(addr, REG_POWER, 0x00)  # normal power mode (awake, measuring)
@@ -174,7 +167,7 @@ class Thermal:
     # -------------------------------------------------------------------------
     # THE INTERFACE alarm.py CALLS
     # -------------------------------------------------------------------------
-    def activate(self):
+    def activate(self) -> None:
         """Starts watching in the background and returns immediately."""
         if self._thread is not None and self._thread.is_alive():
             return                       # already watching
@@ -182,7 +175,7 @@ class Thermal:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def deactivate(self):
+    def deactivate(self) -> None:
         """Stops watching (waits for the background thread to finish) and switches the sensor's interrupt off."""
         self._stop.set()
         thread = self._thread
@@ -196,7 +189,7 @@ class Thermal:
             except OSError:
                 pass                     # cleanup only: a glitch here must not crash alarm.py
 
-    def close(self):
+    def close(self) -> None:
         """Stops watching and closes the connection to the sensor."""
         self.deactivate()
         self.bus.close()
@@ -204,7 +197,7 @@ class Thermal:
     # -------------------------------------------------------------------------
     # THE BACKGROUND WATCHING
     # -------------------------------------------------------------------------
-    def _run(self):
+    def _run(self) -> None:
         """Watches until it trips (calls on_trip once, then ends) or deactivate() is called."""
         while not self._stop.is_set():
             try:
@@ -222,7 +215,7 @@ class Thermal:
                     self._report("Thermal sensor can't be read ({}). Retrying, but the alarm is blind until it works.".format(err))
                 self._stop.wait(1.0)
 
-    def _watch(self):
+    def _watch(self) -> bool:
         """
         One pass of: look at the quiet room, arm the sensor, wait, confirm.
         Returns True if movement was confirmed (a real trip). Returns False if
@@ -246,7 +239,7 @@ class Thermal:
 
         return self._movement_within(CONFIRM_WINDOW_S)
 
-    def _note_not_quiet(self):
+    def _note_not_quiet(self) -> None:
         """
         Room wouldn't hold still. After QUIET_WARNING_AFTER_S of that, warn once:
         sensor too noisy for MOTION_THRESHOLD_C, or something keeps moving.
@@ -258,9 +251,9 @@ class Thermal:
             self._not_quiet_warned = True
             self._report("Thermal sensor can't get a quiet look at the room, so it isn't watching. "
                          "Something keeps moving in view, or the readings are noisier than "
-                         "SENSOR_JITTER_C ({} C).".format(SENSOR_JITTER_C))
+                         "MOTION_THRESHOLD_C ({} C).".format(MOTION_THRESHOLD_C))
 
-    def _report(self, message):
+    def _report(self, message: str) -> None:
         print(message)
         if self.on_error is not None:
             try:
@@ -268,7 +261,7 @@ class Thermal:
             except Exception as err:
                 print("Thermal: on_error failed ({})".format(err))
 
-    def _quiet_room_hottest_pixel(self):
+    def _quiet_room_hottest_pixel(self) -> float | None:
         """
         Looks at the room for BASELINE_FRAMES pictures and returns the hottest
         pixel seen. Returns None if told to stop, or if something moved while
@@ -287,7 +280,7 @@ class Thermal:
             self._stop.wait(FRAME_PERIOD_S)
         return hottest
 
-    def _wait_for_flag(self, timeout_s):
+    def _wait_for_flag(self, timeout_s: float) -> bool:
         """
         Checks the sensor's interrupt flag once per picture until it goes up
         (returns True) or timeout_s passes / deactivate() is called (False).
@@ -302,9 +295,9 @@ class Thermal:
             self._stop.wait(min(FRAME_PERIOD_S, remaining))
         return False
 
-    def _movement_within(self, seconds):
+    def _movement_within(self, seconds: float) -> bool:
         """True if movement is seen in the next `seconds` seconds of pictures."""
-        history = deque(maxlen=COMPARE_FRAMES_BACK + 1)   # the most recent pictures
+        history: deque[list[float]] = deque(maxlen=COMPARE_FRAMES_BACK + 1)   # the most recent pictures
         deadline = time.monotonic() + seconds
         while not self._stop.is_set() and time.monotonic() < deadline:
             history.append(self.read_pixels())
@@ -314,7 +307,7 @@ class Thermal:
         return False
 
     @staticmethod
-    def _moved(old, new):
+    def _moved(old: list[float], new: list[float]) -> bool:
         """True if at least MIN_PIXELS_CHANGED pixels changed by MOTION_THRESHOLD_C or more."""
         changed = sum(1 for a, b in zip(old, new) if abs(b - a) >= MOTION_THRESHOLD_C)
         return changed >= MIN_PIXELS_CHANGED
@@ -322,17 +315,17 @@ class Thermal:
     # -------------------------------------------------------------------------
     # TALKING TO THE SENSOR CHIP
     # -------------------------------------------------------------------------
-    def read_pixels(self):
+    def read_pixels(self) -> list[float]:
         """
         Returns a list of 64 temperatures in deg C, row by row, left to right,
         top to bottom (pixels[0] = top-left, pixels[63] = bottom-right).
         """
-        buf = []
+        buf: list[int] = []
         # The I2C library fetches at most 32 bytes at a time and the 64 pixels
         # take 128 bytes (2 each), so we ask four times.
         for offset in range(0, 128, 32):
             buf += self.bus.read_i2c_block_data(self.addr, REG_PIXEL_START + offset, 32)
-        pixels = []
+        pixels: list[float] = []
         for i in range(64):
             raw = (buf[2 * i] | (buf[2 * i + 1] << 8)) & 0x0FFF
             if raw & 0x800:              # a "signed" number: handles below-zero values
@@ -341,13 +334,13 @@ class Thermal:
         return pixels
 
     @staticmethod
-    def _temp_to_raw(temp_c):
+    def _temp_to_raw(temp_c: float) -> int:
         """Turns a temperature like 27.5 into the sensor's 12-bit stored number."""
         raw = int(round(temp_c / DEGREES_PER_STEP))
         raw = max(-2048, min(2047, raw))
         return raw & 0x0FFF
 
-    def set_interrupt_levels(self, upper_c, lower_c=0.0, hysteresis_c=1.0):
+    def set_interrupt_levels(self, upper_c: float, lower_c: float = 0.0, hysteresis_c: float = 1.0) -> None:
         """
         Tells the sensor when to raise its interrupt flag.
         upper_c      -- raise it if ANY pixel is hotter than this (deg C).
@@ -366,19 +359,19 @@ class Thermal:
             self.bus.write_byte_data(self.addr, low_reg, raw & 0xFF)
             self.bus.write_byte_data(self.addr, high_reg, (raw >> 8) & 0x0F)
 
-    def enable_interrupt(self):
+    def enable_interrupt(self) -> None:
         """Switches the interrupt on, in the chip's "absolute value" mode (flag when a pixel passes a limit)."""
         self.bus.write_byte_data(self.addr, REG_INT_CONTROL, 0x03)  # bit 0 = on, bit 1 = absolute mode
 
-    def disable_interrupt(self):
+    def disable_interrupt(self) -> None:
         """Switches the interrupt off. The sensor keeps measuring."""
         self.bus.write_byte_data(self.addr, REG_INT_CONTROL, 0x00)
 
-    def interrupt_flag(self):
+    def interrupt_flag(self) -> bool:
         """True if the sensor has an interrupt on record that hasn't been cleared yet."""
         return bool(self.bus.read_byte_data(self.addr, REG_STATUS) & 0x02)
 
-    def clear_interrupt(self):
+    def clear_interrupt(self) -> None:
         """
         Wipes the interrupt record. If something is still past a limit, the
         sensor raises it again on its next picture.

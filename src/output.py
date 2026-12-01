@@ -15,15 +15,16 @@ DENY_LED_PIN = 14
 SPEAKER_SET = True
 
 class AlertOutput:
-    def __init__(self):
+    def __init__(self) -> None:
         self.led = LED(ALERT_LED_PIN)
+        self.process: Popen[bytes] | None = None
 
         if SPEAKER_SET:
             self.process = None
         else:
             self.buzzer = Buzzer(BUZZER_PIN)
 
-    def on(self):
+    def on(self) -> None:
         self.led.blink()
         if SPEAKER_SET:
             if self.process is None or self.process.poll() is not None:
@@ -31,7 +32,7 @@ class AlertOutput:
         else:
             self.buzzer.beep()
 
-    def off(self):
+    def off(self) -> None:
         self.led.off()
         if SPEAKER_SET:
             # real point of using subprocess:
@@ -44,14 +45,14 @@ class AlertOutput:
             self.buzzer.off()
 
 class AuthOutput:
-    def __init__(self):
+    def __init__(self) -> None:
         self.ok_led = LED(OK_LED_PIN)
         self.deny_led = LED(DENY_LED_PIN)
 
-    def ok(self):
+    def ok(self) -> None:
         self.deny_led.off()
         self.ok_led.blink(n=1)
 
-    def deny(self):
+    def deny(self) -> None:
         self.ok_led.off()
         self.deny_led.blink(n=1)

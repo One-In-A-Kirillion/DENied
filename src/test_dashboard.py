@@ -11,7 +11,6 @@ and logs each change.
 
 import threading
 from queue import SimpleQueue
-from types import SimpleNamespace
 
 from clock import Clock
 from dashboard import start_dashboard
@@ -19,23 +18,29 @@ from notif import Notifier
 from states import Event, State
 
 
-def main():
-    alarm = SimpleNamespace(state=State.DISARMED, events=SimpleQueue(), notifier=Notifier())
-    alarm.clock = Clock(
-        on_start=lambda: alarm.events.put(Event.SCHEDULED_ARM),
-        on_end=lambda: alarm.events.put(Event.SCHEDULED_DISARM),
-    )
+class FakeAlarm:
+    def __init__(self) -> None:
+        self.state = State.DISARMED
+        self.events: SimpleQueue[Event] = SimpleQueue()
+        self.notifier = Notifier()
+        self.clock = Clock(
+            on_start=lambda: self.events.put(Event.SCHEDULED_ARM),
+            on_end=lambda: self.events.put(Event.SCHEDULED_DISARM),
+        )
 
-    def fake_state_machine():
+
+def main() -> None:
+    alarm = FakeAlarm()
+
+    def fake_state_machine() -> None:
         while True:
             event = alarm.events.get()
-            if event == Event.RFID_ACCEPT:
-                alarm.state = State.ARMED if alarm.state == State.DISARMED else State.DISARMED
-            elif event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
+            if event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
                 alarm.state = State.ARMED
             elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
                 alarm.state = State.DISARMED
-            alarm.notifier.log(f"Alarm {alarm.state.name.lower()}")
+            if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM):
+                alarm.notifier.log(f"Schedule set alarm to {alarm.state.name.lower()}")
 
     threading.Thread(target=fake_state_machine, daemon=True).start()
 
@@ -45,7 +50,7 @@ def main():
         with open("detection.jpg", "rb") as f:
             alarm.notifier.send("Demo alert", f.read())
     except FileNotFoundError:
-        alarm.notifier.log("Demo alert (no photo)")
+        alarm.notifier.send("Demo alert (no photo)")
 
     start_dashboard(alarm)
     threading.Event().wait()  # keep running until Ctrl+C

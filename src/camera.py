@@ -15,10 +15,16 @@ To try it on its own (needs the webcam): python3 test_camera.py
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
+
+if TYPE_CHECKING:
+    from ultralytics.engine.results import Results # only for type hints (ultralytics loads lazily)
 
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo11n-pose.pt"
@@ -30,7 +36,14 @@ IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
 
 
 class Camera:
-    def __init__(self, on_confirm, on_clear, index=CAMERA_INDEX, model_path=MODEL_PATH, on_error=None):
+    def __init__(
+        self,
+        on_confirm: Callable[[], None],
+        on_clear: Callable[[], None],
+        index: int = CAMERA_INDEX,
+        model_path: Path | str = MODEL_PATH,
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
         from ultralytics import YOLO
 
         self.on_confirm = on_confirm
@@ -40,8 +53,8 @@ class Camera:
 
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = None
-        self._image = None
+        self._thread: threading.Thread | None = None
+        self._image: bytes | None = None
 
         if not Path(model_path).is_file():
             raise FileNotFoundError(f"Camera: model not found at {model_path}")
@@ -57,7 +70,7 @@ class Camera:
         if not opened:
             raise RuntimeError(f"Camera: could not open webcam {index}")
 
-    def activate(self):
+    def activate(self) -> None:
         """Start one check in the background."""
         if self._thread is not None and self._thread.is_alive():
             if not self._stop.is_set():
@@ -75,25 +88,26 @@ class Camera:
         )
         self._thread.start()
 
-    def deactivate(self):
+    def deactivate(self) -> None:
         """Stop checking. No callbacks from this check happen after this returns."""
         with self._lock:
             self._stop.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
 
-    def last_image(self):
+    def last_image(self) -> bytes | None:
         """JPEG bytes from the most recent confirmation, kept until the next activate()."""
         with self._lock:
             return self._image
 
-    def _detect(self, frame):
-        return self._model(
+    def _detect(self, frame: MatLike) -> "Results":
+        results = cast("list[Results]", self._model(
             frame, imgsz=IMAGE_SIZE, conf=MIN_CONFIDENCE, classes=[0], verbose=False
-        )[0]
+        ))
+        return results[0]
 
-    def _run(self, stop):
-        capture = None
+    def _run(self, stop: threading.Event) -> None:
+        capture: cv2.VideoCapture | None = None
         try:
             capture = cv2.VideoCapture(self.index)
             if not capture.isOpened():
@@ -114,7 +128,7 @@ class Camera:
                 result = self._detect(cv2.resize(frame, (640, 480)))
                 frames_checked += 1
 
-                if len(result.boxes) == 0:
+                if result.boxes is None or len(result.boxes) == 0:
                     frames_in_a_row = 0
                     continue
 
@@ -141,7 +155,7 @@ class Camera:
                 capture.release()
 
     # check couldn't be done: print + on_error. skipped if stopped. never confirms
-    def _fail(self, stop, message):
+    def _fail(self, stop: threading.Event, message: str) -> None:
         with self._lock:
             if stop.is_set():
                 return
@@ -153,7 +167,7 @@ class Camera:
             except Exception as err:
                 print(f"Camera: on_error failed ({err})")
 
-    def _report(self, stop, callback, image=None):
+    def _report(self, stop: threading.Event, callback: Callable[[], None], image: bytes | None = None) -> None:
         with self._lock:
             if stop.is_set():
                 return

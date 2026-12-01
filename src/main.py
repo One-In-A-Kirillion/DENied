@@ -2,7 +2,7 @@ from alarm import AlarmSystem
 from dashboard import start_dashboard
 
 
-def main():
+def main() -> None:
     print("wsp gng")
 
     alarm = AlarmSystem()

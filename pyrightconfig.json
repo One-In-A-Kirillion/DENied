@@ -1,0 +1,7 @@
+{
+  "include": ["src"],
+  "extraPaths": ["src"],
+  "stubPath": "typings",
+  "typeCheckingMode": "strict",
+  "reportMissingModuleSource": "none"
+}

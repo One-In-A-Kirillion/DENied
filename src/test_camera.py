@@ -15,10 +15,10 @@ from pathlib import Path
 from camera import Camera, CHECK_DURATION
 
 
-def main():
+def main() -> None:
     done = threading.Event()
 
-    def report(message):
+    def report(message: str) -> None:
         print(message)
         done.set()
 

@@ -27,6 +27,7 @@ import os
 import threading
 import time
 from collections import deque
+from typing import Literal, TypedDict
 
 import requests
 
@@ -38,8 +39,23 @@ RETRY_DELAY = 2     # seconds between attempts
 HISTORY_SIZE = 50   # sent-notification records kept for the dashboard
 
 
+class Entry(TypedDict):
+    time: float
+    title: str
+    message: str
+    ok: bool
+    had_image: bool
+    kind: Literal["push", "info"]
+
+
 class Notifier:
-    def __init__(self, topic=None, server=None, token=None, dashboard_url=None):
+    def __init__(
+        self,
+        topic: str | None = None,
+        server: str | None = None,
+        token: str | None = None,
+        dashboard_url: str | None = None,
+    ) -> None:
         self.topic = topic or os.environ.get("NTFY_TOPIC", DEFAULT_TOPIC)
         self.server = (server or os.environ.get("NTFY_SERVER", DEFAULT_SERVER)).rstrip("/")
         self.token = token or os.environ.get("NTFY_TOKEN")
@@ -48,17 +64,17 @@ class Notifier:
         # The dashboard can read this to show recent notifications.
         # Each entry: {"time": epoch seconds, "title": str, "message": str, "ok": bool,
         #               "had_image": bool, "kind": "push" or "info"}
-        self.history = deque(maxlen=HISTORY_SIZE)
+        self.history: deque[Entry] = deque(maxlen=HISTORY_SIZE)
         self._lock = threading.Lock()
 
         # The most recent photo sent (JPEG bytes) and when, for the dashboard.
-        self.last_image = None
-        self.last_image_time = None
+        self.last_image: bytes | None = None
+        self.last_image_time: float | None = None
 
         if self.topic == DEFAULT_TOPIC:
             print("Notifier: using the placeholder topic. Set NTFY_TOPIC to a long random string.")
 
-    def send(self, message, image=None, title="DENied Alarm", priority="urgent"):
+    def send(self, message: str, image: bytes | None = None, title: str = "DENied Alarm", priority: str = "urgent") -> None:
         """Queue a notification and return immediately."""
         if image:
             self.last_image = image
@@ -70,7 +86,7 @@ class Notifier:
             daemon=True,
         ).start()
 
-    def log(self, message, title="DENied"):
+    def log(self, message: str, title: str = "DENied") -> None:
         """Show a message in the dashboard's notification list only (no phone alert).
 
         Use this for routine events: card scanned, schedule started, and so on.
@@ -84,16 +100,16 @@ class Notifier:
             "kind": "info",
         })
 
-    def _record(self, entry):
+    def _record(self, entry: Entry) -> None:
         with self._lock:
             self.history.append(entry)
 
-    def recent(self, count=10):
+    def recent(self, count: int = 10) -> list[Entry]:
         """The newest `count` entries, newest first (safe to call from any thread)."""
         with self._lock:
             return list(self.history)[-count:][::-1]
 
-    def _headers(self, title, priority):
+    def _headers(self, title: str, priority: str) -> dict[str, str]:
         headers = {
             "Title": title,
             "Priority": priority,       # min, low, default, high, urgent
@@ -105,7 +121,7 @@ class Notifier:
             headers["Click"] = self.dashboard_url
         return headers
 
-    def _deliver(self, message, image, title, priority):
+    def _deliver(self, message: str, image: bytes | None, title: str, priority: str) -> None:
         url = f"{self.server}/{self.topic}"
         headers = self._headers(title, priority)
 

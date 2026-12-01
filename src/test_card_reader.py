@@ -23,15 +23,15 @@ import time
 from rfid import RFID, MANAGE_TIMEOUT
 
 
-def stamp(message):
+def stamp(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
-def show(uid):
+def show(uid: bytes) -> str:
     return uid.hex(" ").upper()
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="try out the card reader without the rest of the alarm")
     parser.add_argument("--button-pin", type=int, default=None, metavar="BCM_PIN",
                         help="BCM pin of a button that starts manage mode (without this, press Enter instead)")
@@ -41,11 +41,11 @@ def main(argv=None):
 
     card_changed = threading.Event() # manage mode added/removed a card
 
-    def on_add(uid):
+    def on_add(uid: bytes) -> None:
         card_changed.set()
         stamp(f"ADDED     {show(uid)}")
 
-    def on_remove(uid):
+    def on_remove(uid: bytes) -> None:
         card_changed.set()
         stamp(f"REMOVED   {show(uid)}")
 
@@ -59,17 +59,17 @@ def main(argv=None):
     except (RuntimeError, OSError) as err:
         sys.exit(f"couldn't start the reader: {err}")
 
-    def trigger(*_):
+    def trigger(*_: object) -> None:
         card_changed.clear()
         rfid.manage_next_card()
         stamp(f"manage mode ON, scan a card within {MANAGE_TIMEOUT} seconds")
 
     # announces expiry (nothing else does)
-    def watch_window():
+    def watch_window() -> None:
         was_open = False
         while True:
             with rfid.lock:
-                is_open = time.monotonic() < rfid._manage_deadline
+                is_open = time.monotonic() < rfid._manage_deadline # pyright: ignore[reportPrivateUsage]
             if was_open and not is_open and not card_changed.is_set():
                 stamp("manage mode expired, no card scanned")
             was_open = is_open
@@ -84,7 +84,7 @@ def main(argv=None):
         how = f"hold the button on GPIO{args.button_pin} for {args.hold:g}s"
     else:
         # no button: Enter does the same
-        def read_keyboard():
+        def read_keyboard() -> None:
             for _ in sys.stdin:
                 trigger()
         threading.Thread(target=read_keyboard, daemon=True).start()

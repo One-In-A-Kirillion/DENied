@@ -31,50 +31,55 @@ testing: RFID(reader=...) takes anything with scan_once() and close(). mfrc522
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 # uids saved as hex strings, ex: ["deadbeef"]
 CARDS_FILE = Path(__file__).resolve().parent / "cards.json"
-
-BUS = 0
-DEVICE = 0
-
-SPI_SPEED = 1_000_000
-
-RESET_PIN = 25
-IRQ_PIN = 22
-
 
 # TODO: replace cooldown system with proper HALT commands
 SCAN_INTERVAL = 0.1
 SCAN_COOLDOWN = 0.5 # to prevent repeated scanning of same card
 MANAGE_TIMEOUT = 10 # seconds manage mode waits for a card before giving up
 
+# anything that can hand us card uids (the real one is MFRC522 in mfrc522.py)
+class CardReader(Protocol):
+    def scan_once(self) -> bytes | None: ...
+    def close(self) -> None: ...
+
 # what alarm.py talks to: start(), close(), manage_next_card(), toggle_uid()
 class RFID:
-    def __init__(self, on_accept, on_reject, on_add, on_remove, reader=None):
-        self.allowed_uids = self._load_uids()
+    def __init__(
+        self,
+        on_accept: Callable[[bytes], None],
+        on_reject: Callable[[bytes], None],
+        on_add: Callable[[bytes], None],
+        on_remove: Callable[[bytes], None],
+        reader: CardReader | None = None,
+    ) -> None:
+        self.allowed_uids: set[bytes] = self._load_uids()
         # every callback gets the card's uid
         self.on_accept = on_accept # known card, outside manage mode
         self.on_reject = on_reject # unknown card, outside manage mode
         self.on_add = on_add # manage mode: card got added
         self.on_remove = on_remove # manage mode: card got removed
-        self.last_uid = None # most recently detected card
+        self.last_uid: bytes | None = None # most recently detected card
         self.last_seen = 0.0 # monotonic timestamp of last detection
         self.lock = threading.RLock() # guards allowed_uids and _manage_deadline
 
         self._closed = False
         self._manage_deadline = 0.0 # monotonic time manage mode runs out (0 = off)
         self.stop_event = threading.Event()
-        self.bg_thread = None # will contain bg thread later
+        self.bg_thread: threading.Thread | None = None # will contain bg thread later
 
         if reader is None:
             # only here so this file loads on a laptop without spidev
             from mfrc522 import MFRC522
             reader = MFRC522() # cleans up after itself if it fails
-        self.reader = reader
+        self.reader: CardReader = reader
 
-    def _handle_card_read(self, uid):
+    def _handle_card_read(self, uid: bytes) -> None:
         rn = time.monotonic() # for those new to the chat, im just using slang
 
         repeat = self.last_uid == uid and rn - self.last_seen < SCAN_COOLDOWN
@@ -109,7 +114,7 @@ class RFID:
             self.on_reject(uid)
 
     
-    def _scan_loop(self):
+    def _scan_loop(self) -> None:
         while not self.stop_event.is_set():
             # one bad spi read (or a callback blowing up) shouldn't blow up everything
             try:
@@ -122,7 +127,7 @@ class RFID:
                 continue
             self.stop_event.wait(SCAN_INTERVAL)
 
-    def start(self):
+    def start(self) -> None:
         if self._closed: raise RuntimeError("RFID reader is closed")
         if self.bg_thread is not None and self.bg_thread.is_alive():
             return
@@ -134,7 +139,7 @@ class RFID:
             daemon=True)
         self.bg_thread.start()
 
-    def close(self):
+    def close(self) -> None:
         if self._closed: return
         self._closed = True
         self.stop_event.set()
@@ -145,25 +150,25 @@ class RFID:
 
     # next card scanned gets toggled on/off the list (on_add / on_remove), for MANAGE_TIMEOUT s
     # calling again restarts the timer
-    def manage_next_card(self):
+    def manage_next_card(self) -> None:
         with self.lock:
             self._manage_deadline = time.monotonic() + MANAGE_TIMEOUT
 
-    def _load_uids(self):
+    def _load_uids(self) -> set[bytes]:
         try:
             return {bytes.fromhex(h) for h in json.loads(CARDS_FILE.read_text())}
         except (FileNotFoundError, ValueError, TypeError):
             # no file or bad file, so we just start empty
             return set()
 
-    def _save_uids(self):
+    def _save_uids(self) -> None:
         # write to a temp file then swap it in, so a crash mid-write can't wreck the real one
         tmp = CARDS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(sorted(u.hex() for u in self.allowed_uids), indent=2))
         tmp.replace(CARDS_FILE)
 
     # True if the card got added, False if it got removed
-    def toggle_uid(self, uid):
+    def toggle_uid(self, uid: bytes) -> bool:
         with self.lock:
             if uid in self.allowed_uids:
                 self.allowed_uids.remove(uid)

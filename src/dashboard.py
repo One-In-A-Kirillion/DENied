@@ -14,10 +14,15 @@ import hmac
 import os
 import threading
 import time
+from queue import SimpleQueue
+from typing import Any, Protocol
 
 from flask import Flask, Response, jsonify, request
+from flask.typing import ResponseReturnValue
 
-from states import Event
+from clock import Clock
+from notif import Notifier
+from states import Event, State
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -188,16 +193,24 @@ setInterval(refresh, 2000);
 """
 
 
-def _fmt(epoch):
+# what the dashboard needs from the alarm (AlarmSystem fits, and so does the fake in test_dashboard.py)
+class AlarmLike(Protocol):
+    state: State
+    events: SimpleQueue[Event]
+    notifier: Notifier
+    clock: Clock
+
+
+def _fmt(epoch: float) -> str:
     return time.strftime("%b %d %H:%M:%S", time.localtime(epoch))
 
 
-def create_app(alarm):
+def create_app(alarm: AlarmLike) -> Flask:
     app = Flask(__name__)
     password = os.environ.get("DASHBOARD_PASSWORD")
 
     @app.before_request
-    def require_login():
+    def require_login() -> Response | None:
         if not password:
             return None
         auth = request.authorization
@@ -206,13 +219,14 @@ def create_app(alarm):
         return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="DENied"'})
 
     @app.get("/")
-    def index():
+    def index() -> Response:
         return Response(PAGE, mimetype="text/html")
 
     @app.get("/api/status")
-    def status():
+    def status() -> ResponseReturnValue:
         notifier = alarm.notifier
         entries = notifier.recent(10)  # newest first
+        last_time = notifier.last_image_time
         return jsonify(
             state=alarm.state.name,
             notifications=[
@@ -225,14 +239,15 @@ def create_app(alarm):
                 }
                 for e in entries
             ],
-            photo_time=notifier.last_image_time if notifier.last_image else None,
-            photo_when=_fmt(notifier.last_image_time) if notifier.last_image else None,
+            photo_time=last_time if notifier.last_image else None,
+            photo_when=_fmt(last_time) if notifier.last_image and last_time is not None else None,
         )
 
     @app.post("/api/toggle")
-    def toggle():
+    def toggle() -> ResponseReturnValue:
         # Explicit arm/disarm events, so a stale page can't flip the alarm the wrong way.
-        want = (request.get_json(silent=True) or {}).get("want")
+        body: dict[str, Any] = request.get_json(silent=True) or {}
+        want = body.get("want")
         if want == "arm":
             alarm.events.put(Event.DASHBOARD_ARM)
             alarm.notifier.log("Armed from dashboard")
@@ -242,18 +257,18 @@ def create_app(alarm):
         return jsonify(state=alarm.state.name)
 
     @app.get("/photo.jpg")
-    def photo():
+    def photo() -> ResponseReturnValue:
         image = alarm.notifier.last_image
         if not image:
             return Response("No photo yet", 404)
         return Response(image, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/schedule")
-    def get_schedule():
+    def get_schedule() -> ResponseReturnValue:
         return jsonify(alarm.clock.get_schedule())
 
     @app.post("/api/schedule")
-    def set_schedule():
+    def set_schedule() -> ResponseReturnValue:
         try:
             alarm.clock.set_schedule(request.get_json(force=True))
         except (ValueError, TypeError) as err:
@@ -263,7 +278,7 @@ def create_app(alarm):
     return app
 
 
-def start_dashboard(alarm, host="127.0.0.1", port=5055):
+def start_dashboard(alarm: AlarmLike, host: str = "127.0.0.1", port: int = 5055) -> None:
     """Serve the dashboard in a background thread and return immediately."""
     if host not in ("127.0.0.1", "localhost") and not os.environ.get("DASHBOARD_PASSWORD"):
         print("Dashboard: WARNING, reachable from other machines with no DASHBOARD_PASSWORD set")
@@ -274,48 +289,3 @@ def start_dashboard(alarm, host="127.0.0.1", port=5055):
         daemon=True,
     ).start()
     print(f"Dashboard: http://{host}:{port}")
-<<<<<<< Updated upstream
-
-
-def _demo():
-    """Run the dashboard against a stand-in alarm (no camera, RFID or Pi needed)."""
-    from queue import SimpleQueue
-    from types import SimpleNamespace
-
-    from clock import Clock
-    from notif import Notifier
-
-    alarm = SimpleNamespace(state=State.DISARMED, events=SimpleQueue(), notifier=Notifier())
-    alarm.clock = Clock(
-        on_start=lambda: alarm.events.put(Event.SCHEDULED_ARM),
-        on_end=lambda: alarm.events.put(Event.SCHEDULED_DISARM),
-    )
-
-    def fake_state_machine():
-        while True:
-            event = alarm.events.get()
-            if event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
-                alarm.state = State.ARMED
-            elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
-                alarm.state = State.DISARMED
-            if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM):
-                alarm.notifier.log(f"Schedule set alarm to {alarm.state.name.lower()}")
-
-    threading.Thread(target=fake_state_machine, daemon=True).start()
-
-    # If detection.jpg exists (from `python3 camera.py`), send a demo alert with it
-    # so the notification list and photo panel have something to show.
-    try:
-        with open("detection.jpg", "rb") as f:
-            alarm.notifier.send("Demo alert", f.read())
-    except FileNotFoundError:
-        alarm.notifier.send("Demo alert (no photo)")
-
-    start_dashboard(alarm)
-    threading.Event().wait()  # keep running until Ctrl+C
-
-
-if __name__ == "__main__":
-    _demo()
-=======
->>>>>>> Stashed changes

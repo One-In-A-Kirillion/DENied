@@ -20,7 +20,7 @@ transfer raises OSError from scan_once(). an unreadable card just gives None.
 
 wiring (BCM, spi bus 0 / CE0):
     SDA -> GPIO8   SCK -> GPIO11   MOSI -> GPIO10   MISO -> GPIO9
-    IRQ -> GPIO24  RST -> GPIO25   3.3V -> 3.3V     GND -> GND   (3.3V ONLY, not 5V)
+    IRQ -> GPIO22  RST -> GPIO25   3.3V -> 3.3V     GND -> GND   (3.3V ONLY, not 5V)
 
 pi setup: enable spi (raspi-config), pip install spidev gpiozero
 """
@@ -29,7 +29,6 @@ import threading
 import time
 from enum import Enum, auto
 from functools import reduce
-from operator import xor
 
 import spidev
 from gpiozero import OutputDevice, Button
@@ -40,7 +39,7 @@ DEVICE = 0
 SPI_SPEED = 1_000_000
 
 RESET_PIN = 25
-IRQ_PIN = 24
+IRQ_PIN = 22
 
 # MFRC522 registers (from the chip's datasheet)
 COMMAND_REG = 0x01
@@ -78,7 +77,7 @@ class TransceiveStatus(Enum):
     COLLISION = auto()
     ERROR = auto()
 
-def crc_a(data):
+def crc_a(data: list[int]) -> list[int]:
     crc = 0x6363
     for byte in data:
         byte ^= crc & 0xFF
@@ -88,7 +87,7 @@ def crc_a(data):
 
 # one RC522 chip. public: scan_once(), close(). underscore stuff is chip internals
 class MFRC522:
-    def __init__(self, reset_pin=RESET_PIN, irq_pin=IRQ_PIN):
+    def __init__(self, reset_pin: int = RESET_PIN, irq_pin: int = IRQ_PIN) -> None:
         # configuring spi (why doesn't gpiozero handle this)
         self.spi = spidev.SpiDev()
         self.spi.open(BUS, DEVICE)
@@ -100,8 +99,8 @@ class MFRC522:
         self._chip_ready = False # true once the chip is initialized
 
         # these exist early so close() works even if we die halfway through init
-        self.reset = None
-        self.irq = None
+        self.reset: OutputDevice | None = None
+        self.irq: Button | None = None
 
         try:
             self._setup(reset_pin, irq_pin)
@@ -110,7 +109,7 @@ class MFRC522:
             self.close()
             raise
 
-    def _setup(self, reset_pin, irq_pin):
+    def _setup(self, reset_pin: int, irq_pin: int) -> None:
         # gpiozero configured pins
         self.reset = OutputDevice(pin=reset_pin, active_high=False)
         self.irq = Button(pin=irq_pin)
@@ -120,40 +119,40 @@ class MFRC522:
         self._init_chip()
 
     # first byte is formatted as (W/R)(6 bits of address)(0)
-    def _write(self, reg, value):
+    def _write(self, reg: int, value: int) -> None:
         address_byte = (reg << 1) & 0x7E # first bit is 0 for write
         self.spi.xfer2([address_byte, value])
 
-    def _read(self, reg):
+    def _read(self, reg: int) -> int:
         address_byte = (reg << 1) & 0x7E | 0x80 # first bit is 1 for read
         ret = self.spi.xfer2([address_byte, 0]) # second byte is dummy byte
         return ret[1] # data is stored in second return byte
 
-    def _set_bits(self, reg, mask):
+    def _set_bits(self, reg: int, mask: int) -> None:
         old = self._read(reg)
         new = old | mask
         self._write(reg, new)
 
-    def _clear_bits(self, reg, mask):
+    def _clear_bits(self, reg: int, mask: int) -> None:
         old = self._read(reg)
         new = old & (~mask)
         self._write(reg, new)
 
-    def _write_fifo(self, data):
+    def _write_fifo(self, data: list[int]) -> None:
         for byte in data:
             self._write(FIFO_DATA_REG, byte)
 
-    def _read_fifo(self):
+    def _read_fifo(self) -> list[int]:
         available = self._read(FIFO_LEVEL_REG)
-        return [self._read(FIFO_DATA_REG) for byte in range(available)]
+        return [self._read(FIFO_DATA_REG) for _ in range(available)]
 
-    def _field_on(self):
+    def _field_on(self) -> None:
         self._set_bits(TX_CONTROL_REG, 0x03)
     
-    def _field_off(self):
+    def _field_off(self) -> None:
         self._clear_bits(TX_CONTROL_REG, 0x03)
 
-    def _init_chip(self):
+    def _init_chip(self) -> None:
         # cheeky reset first (active_high is False, so on() pulls RST low = reset)
         assert self.reset is not None
         self.reset.on()
@@ -193,7 +192,7 @@ class MFRC522:
 
     # fortunately the reader handles 90% of rf stuff.
     # we are just telling it what to transmit and receive
-    def _begin_transceive(self, data, last_bits=0):
+    def _begin_transceive(self, data: list[int], last_bits: int = 0) -> None:
         self._write(COMMAND_REG, IDLE) # enter idle mode
         self._write(COM_IRQ_REG, 0x7F) # clear interrupt flags
         self._write(FIFO_LEVEL_REG, 0x80) # flush FIFO
@@ -204,7 +203,7 @@ class MFRC522:
         self._write(COMMAND_REG, TRANSCEIVE) # issue Transceive
         self._set_bits(BIT_FRAMING_REG, 0x80) # set StartSend bit
 
-    def _read_response(self):
+    def _read_response(self) -> tuple[TransceiveStatus, list[int], int]:
         irq_bits = self._read(COM_IRQ_REG)
 
         if not (irq_bits & 0x33):
@@ -228,7 +227,7 @@ class MFRC522:
         # unexpected smth
         return TransceiveStatus.ERROR, [], 0
 
-    def _transceive(self, data, last_bits=0):
+    def _transceive(self, data: list[int], last_bits: int = 0) -> tuple[TransceiveStatus, list[int], int]:
         try:
             self.irq_event.clear()
             self._begin_transceive(data, last_bits)
@@ -238,7 +237,7 @@ class MFRC522:
         finally:
             self._end_transceive()
 
-    def _end_transceive(self):
+    def _end_transceive(self) -> None:
         # clean up, clean up, everybody everywhere
         self._write(COMMAND_REG, 0x00) # stop active command
         self._clear_bits(BIT_FRAMING_REG, 0x80) # clear StartSend
@@ -246,7 +245,7 @@ class MFRC522:
         self._write(COM_IRQ_REG, 0x7F) # clear interrupt flags
         self._write(FIFO_LEVEL_REG, 0x80) # flush rest of FIFO
 
-    def _check_errors(self):
+    def _check_errors(self) -> TransceiveStatus:
         error_bits = self._read(ERROR_REG)
 
         if error_bits & 0xD7:
@@ -263,7 +262,7 @@ class MFRC522:
     # - 7 last bits
     # - expects two bytes called ATQA back
     # - 0 expected received last bits (aka all)
-    def _request(self):
+    def _request(self) -> bool:
         reqa_data = [WAKEUP_A]
         status, response, last_bits = self._transceive(reqa_data, 7)
 
@@ -286,8 +285,8 @@ class MFRC522:
     # - expected response: 5 bytes (4 uid bytes + bcc checksum)
     # - expected received last bits: 0
     # if the card says the uid isn't done yet (0x88 cascade tag), go to the next level
-    def _read_uid(self):
-        uid = []
+    def _read_uid(self) -> bytes | None:
+        uid: list[int] = []
 
         # allows for changing the uid based on the level
         for level in CASCADE_LEVELS:
@@ -296,7 +295,7 @@ class MFRC522:
             if (
                 status is not TransceiveStatus.OK
                 or len(data) != 5
-                or reduce(xor, data[:-1], 0) != data[-1]
+                or reduce(lambda a, b: a ^ b, data[:-1], 0) != data[-1]
                 or last_bits != 0
             ):
                 return None
@@ -322,17 +321,17 @@ class MFRC522:
 
     # HLTA = 0x50, 0x00 + crc. a halted card answers nothing, so TIMEOUT = success.
     # it only wakes for WUPA, hence _request sends WUPA not REQA
-    def _send_halt(self):
+    def _send_halt(self) -> None:
         halt_frame = [HALT, 0x00]
-        status, response, last_bits = self._transceive(halt_frame + crc_a(halt_frame))
+        status, _, _ = self._transceive(halt_frame + crc_a(halt_frame))
         if status is not TransceiveStatus.TIMEOUT:
             print(f"unusual reponse: {status}")
 
     # one round: card there? -> uid -> halt. uid bytes or None
-    def scan_once(self):
+    def scan_once(self) -> bytes | None:
         return self._read_uid() if self._request() else None
 
-    def close(self):
+    def close(self) -> None:
         if self._closed: return
         self._closed = True
 
