@@ -47,7 +47,7 @@ from camera import Camera, CHECK_DURATION
 from clock import Clock
 from output import AlertOutput, AuthOutput, StatusLed
 
-EXIT_DELAY = 10 # s after arming before thermal goes live
+EXIT_DELAY = 1 # s after arming before thermal goes live
 TIME_FOR_VERIFY = CHECK_DURATION + 4 # +4 s for the webcam to open
 ALERT_DURATION = 30
 COOLDOWN_DURATION = 30
