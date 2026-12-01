@@ -130,13 +130,13 @@ class Link:
                 response.raise_for_status()
             except requests.RequestException as err:
                 if failures == 0:
-                    print(f"Link: couldn't push the state to the server ({err}), retrying")
+                    print(f"Link: couldn't push the state to the server ({err}), retrying", flush=True)
                 failures += 1
                 continue
             with self._lock:
                 self._pushed = max(self._pushed, state["version"])
             if failures:
-                print("Link: server reachable again")
+                print("Link: server reachable again", flush=True)
             failures = 0
 
     def _make_app(self) -> Flask:
