@@ -58,12 +58,16 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 everybody uses the same python packages, pinned in `requirements.txt`. build your environment once with:
 
 ```
-./setup.sh           # makes .venv and installs everything (needs python 3.10+)
+./setup.sh           # makes .venv, installs everything, downloads the camera model (needs python 3.10+)
 ./setup.sh --fresh   # deletes .venv and rebuilds it, if it ever gets messed up
 ```
 
-don't commit `.venv` (it's about 6 GB and specific to your machine). it's in `.gitignore`. if you add a
-package, put it in `requirements.txt` with its version so everyone else gets it too.
+don't commit `.venv` (it's about 1.6 GB and specific to your machine). it's in `.gitignore`.
+
+torch is the cpu-only build on purpose (the default one drags in about 4 GB of nvidia libraries that we can't use).
+the camera model (`camera_detection/yolo11n-pose.pt`) is downloaded by `setup.sh` rather than kept in git.
+
+if you add a package, put it in `requirements.txt` with its version so everyone else gets it too.
 
 on the pi, also:
 
