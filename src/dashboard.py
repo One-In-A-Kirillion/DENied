@@ -29,13 +29,10 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DENied</title>
 <style>
-:root{color-scheme:light;
---bg:#dcdfe3;--panel:#fff;--head:#eceef1;--line:#b4bac2;--ink:#1d2024;--muted:#5d6570;
---btn:#2c3138;--btn-ink:#fff;--btn-hover:#454c56;
---off:#5d6570;--armed:#2e7d4f;--verify:#c27c0e;--alert:#c0392b;--cool:#3b7ea1;
+:root{color-scheme:light;--ink:#000;--muted:#444;--faint:#ccc;--green:#1a7f37;--red:#c62828;
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 *{box-sizing:border-box}
-body{margin:0;padding:20px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+body{margin:0;padding:20px;background:#fff;color:var(--ink);font-family:system-ui,sans-serif}
 .wrap{max-width:1400px;margin:0 auto}
 header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px}
 h1{margin:0;font-size:1.5rem}
@@ -44,33 +41,30 @@ header span{font-size:.85rem;color:var(--muted)}
 .col{display:flex;flex-direction:column;gap:16px;min-width:0}
 .left{flex:1.4 1 0}
 .right{flex:1 1 0}
-section{background:var(--panel);border:1px solid var(--line);padding:0 12px 12px}
-h2{margin:0 -12px 12px;padding:8px 12px;background:var(--head);border-bottom:1px solid var(--line);font-size:.85rem;font-weight:600;color:var(--muted)}
+section{background:#fff;border:1px solid var(--ink);padding:0 12px 12px}
+h2{margin:0 -12px 12px;padding:8px 12px;border-bottom:1px solid var(--ink);font-size:.85rem;font-weight:600;display:flex;align-items:center;gap:8px}
+.help{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1px solid var(--ink);border-radius:50%;font-size:.75rem;font-weight:700;cursor:help}
 .alarm-row{display:flex;gap:12px}
-#state{flex:1;padding:20px 16px;background:var(--off);color:#fff;font-size:2rem;font-weight:700}
-#state.armed{background:var(--armed)}
-#state.verifying{background:var(--verify)}
-#state.alert{background:var(--alert)}
-#state.cooldown{background:var(--cool)}
-button{padding:8px 14px;border:1px solid var(--line);border-radius:0;background:var(--head);color:var(--ink);font:inherit;font-size:.9rem;cursor:pointer}
-button:hover:not(:disabled){background:var(--line)}
+#state{flex:1;padding:20px 16px;border:1px solid var(--ink);background:#fff;color:var(--ink);font-size:2rem;font-weight:700}
+#state.disarmed{background:var(--green);color:#fff}
+#state.armed,#state.verifying,#state.alert,#state.cooldown{background:var(--red);color:#fff}
+button{padding:8px 14px;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);font:inherit;font-size:.9rem;cursor:pointer}
+button:hover:not(:disabled){background:var(--ink);color:#fff}
 button:disabled{opacity:.45;cursor:default}
-#toggle{min-width:150px;font-size:1.1rem;font-weight:600;background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
-#toggle:hover:not(:disabled){background:var(--btn-hover)}
+#toggle{min-width:150px;font-size:1.1rem;font-weight:600}
 .scroll{max-height:30vh;overflow:auto}
 table{width:100%;border-collapse:collapse;font:.8rem var(--mono)}
-td{padding:4px 6px;border-bottom:1px solid var(--head);vertical-align:top}
+td{padding:4px 6px;border-bottom:1px solid var(--faint);vertical-align:top}
 td:first-child{white-space:nowrap}
-.hint{margin:0 0 8px;font-size:.85rem;color:var(--muted)}
-.win{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--head);font-size:.85rem}
+.win{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--faint);font-size:.85rem}
 .win label{display:flex;align-items:center;gap:4px;white-space:nowrap}
 .days{display:flex;flex-wrap:wrap;gap:4px 12px;width:100%}
 .win button{margin-left:auto}
-input{accent-color:var(--btn)}
-input[type=time]{padding:3px;border:1px solid var(--line);border-radius:0;background:var(--panel);color:var(--ink);font:inherit}
+input{accent-color:var(--ink)}
+input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;background:#fff;color:var(--ink);font:inherit}
 #msg{font-size:.85rem;color:var(--muted)}
 #photo{color:var(--muted);font-size:.85rem}
-#photo img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;background:#000}
+#photo img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border:1px solid var(--ink)}
 #photo div{margin-top:6px;font:.75rem var(--mono)}
 @media(max-width:820px){.cols{flex-direction:column;align-items:stretch}.col{display:contents}.alarm{order:1}.alerts{order:2}.photo{order:3}.schedule{order:4}}
 </style></head><body>
@@ -80,8 +74,7 @@ input[type=time]{padding:3px;border:1px solid var(--line);border-radius:0;backgr
 <div class="col left">
 <section class="alarm"><h2>Alarm</h2>
 <div class="alarm-row"><div id="state">...</div><button id="toggle" disabled>...</button></div></section>
-<section class="schedule"><h2>Schedule</h2>
-<p class="hint">The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.</p>
+<section class="schedule"><h2>Schedule <span class="help" title="The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.">?</span></h2>
 <div id="windows"></div>
 <p><button id="add">Add window</button> <button id="save">Save schedule</button> <span id="msg"></span></p>
 </section>
@@ -289,3 +282,4 @@ def start_dashboard(alarm: AlarmLike, host: str = "127.0.0.1", port: int = 5055)
         daemon=True,
     ).start()
     print(f"Dashboard: http://{host}:{port}")
+ 

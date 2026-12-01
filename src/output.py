@@ -4,7 +4,7 @@ from gpiozero import LED, Buzzer
 
 # ? should it be multiple leds, an rgb led, or as it is now?
 
-AUDIO_FILE = Path(__file__).parent / "intruder.mp3"
+AUDIO_FILE = Path(__file__).parent / "media" / "intruder.mp3"
 
 ALERT_LED_PIN = 5
 BUZZER_PIN = 17
