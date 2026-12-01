@@ -5,4 +5,3 @@ src/__pycache__/
 .venv/
 schedule.json
 src/cards.json
-camera_detection/*.pt

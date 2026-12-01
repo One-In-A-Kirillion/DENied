@@ -47,7 +47,7 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 | green led (card ok) | GPIO13 |
 | red led (card rejected) | GPIO14 |
 | webcam | usb, camera index 0 |
-| speaker | plays `src/intruder.mp3` with `mpg123` |
+| speaker | plays `media/intruder.mp3` with `mpg123` |
 
 - the RC522 is 3.3V only. don't give it 5V
 - GPIO14 is also the pi's serial TX pin, so if that led acts weird, turn off the serial console
@@ -142,7 +142,7 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 | `src/output.py` | siren/alert led, and the green/red scan leds |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
-| `camera_detection/` | the yolo11n.onnx model and the original camera experiments |
+| `camera_detection/` | the yolo11n.onnx model used by the camera |
 | `MVP/`, `Archive/` | old versions, kept for reference |
 
 ## testing without the pi
