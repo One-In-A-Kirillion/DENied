@@ -129,6 +129,7 @@ imported. to try a part on its own, from `src`:
 | command | what it does |
 |---|---|
 | `python3 test_card_reader.py [--button-pin N]` | the rfid reader + card list, with a button (or Enter) to add/remove cards |
+| `python3 test_thermal.py [--delay N]` | live thermal readings, shows why it does or does not trip |
 | `python3 test_camera.py` | one camera check, saves `detection.jpg` if it sees a person |
 | `python3 test_notif.py` | sends test notifications to your phone |
 | `python3 test_dashboard.py` | the dashboard against a fake alarm (no pi needed) |
