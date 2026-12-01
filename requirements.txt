@@ -1,0 +1,19 @@
+# everything the alarm imports, pinned so everyone gets the same versions.
+# the stuff these need (torch, numpy, etc.) installs on its own. `./setup.sh` installs this.
+
+# camera: person detection. also brings opencv-python (the cv2 import), numpy and torch
+ultralytics==8.4.224
+opencv-python==5.1.0.95
+numpy==2.5.5
+
+# dashboard + phone notifications
+flask==3.1.3
+requests==2.34.2
+
+# hardware. the pure python ones install anywhere, so the code (and test_dashboard.py) loads on a laptop
+gpiozero==2.0.1.post3
+smbus2==0.6.1
+
+# pi only (they need the pi's hardware, so they're skipped on other machines)
+spidev==3.8 ; platform_machine == "aarch64" or platform_machine == "armv7l"
+RPi.GPIO==0.7.1 ; platform_machine == "aarch64" or platform_machine == "armv7l"

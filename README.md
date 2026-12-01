@@ -55,19 +55,26 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 
 ## setup
 
-on the pi:
+everybody uses the same python packages, pinned in `requirements.txt`. build your environment once with:
+
+```
+./setup.sh           # makes .venv and installs everything (needs python 3.10+)
+./setup.sh --fresh   # deletes .venv and rebuilds it, if it ever gets messed up
+```
+
+don't commit `.venv` (it's about 6 GB and specific to your machine). it's in `.gitignore`. if you add a
+package, put it in `requirements.txt` with its version so everyone else gets it too.
+
+on the pi, also:
 
 ```
 sudo raspi-config        # turn on spi and i2c
 sudo apt install mpg123
-pip install gpiozero spidev smbus2 requests flask ultralytics
 ```
 
-`ultralytics` pulls in `opencv-python` (that's the `cv2` import) and `numpy` by itself, so you don't need to
-install them separately. (on a pi without a screen you can swap in `opencv-python-headless` if the normal one gives you trouble.)
-
-```
-```
+`ultralytics` pulls in `opencv-python` (that's the `cv2` import) and `numpy` by itself. the pi-only packages
+(`spidev`, `RPi.GPIO`) are skipped automatically on other machines. (on a pi without a screen you can swap in
+`opencv-python-headless` if the normal one gives you trouble. on a pi 5 `RPi.GPIO` may not work, then try `lgpio`.)
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
 to a long random topic, and set it before running:
@@ -83,8 +90,7 @@ to a long random topic, and set it before running:
 ## running it
 
 ```
-cd src
-python3 main.py
+./run.sh
 ```
 
 the dashboard comes up at http://127.0.0.1:5055. ctrl+c shuts everything down
