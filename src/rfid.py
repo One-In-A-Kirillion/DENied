@@ -154,6 +154,16 @@ class RFID:
         with self.lock:
             self._manage_deadline = time.monotonic() + MANAGE_TIMEOUT
 
+    # stop manage mode early (dashboard Cancel button)
+    def cancel_manage(self) -> None:
+        with self.lock:
+            self._manage_deadline = 0.0
+
+    # seconds of manage mode left, 0.0 if it isn't on (dashboard countdown)
+    def manage_time_left(self) -> float:
+        with self.lock:
+            return max(0.0, self._manage_deadline - time.monotonic())
+
     def _load_uids(self) -> set[bytes]:
         try:
             return {bytes.fromhex(h) for h in json.loads(CARDS_FILE.read_text())}
