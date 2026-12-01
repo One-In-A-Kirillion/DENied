@@ -2,7 +2,7 @@
 # builds the project's python environment (.venv) from requirements.txt
 #   ./setup.sh          make .venv if it isn't there, then install/update everything
 #   ./setup.sh --fresh  delete .venv first and rebuild it from scratch
-# afterwards ./run.sh uses it automatically
+# afterwards ./run.sh uses it automatically. same script on the laptop and the pi.
 
 cd "$(dirname "$0")" || exit 1
 
@@ -19,19 +19,15 @@ fi
 
 if [ ! -x .venv/bin/python ]; then
     echo "setup.sh: making .venv"
-    python3 -m venv .venv || exit 1
+    if ! python3 -m venv .venv; then
+        echo "setup.sh: couldn't make .venv. on the pi run: sudo apt install python3-venv python3-dev build-essential" >&2
+        rm -rf .venv
+        exit 1
+    fi
 fi
 
 .venv/bin/python -m pip install --upgrade pip || exit 1
 .venv/bin/python -m pip install -r requirements.txt || exit 1
-
-# the camera's model file isn't in git (it's big and ultralytics publishes it), so fetch it once
-MODEL=camera_detection/yolo11n-pose.pt
-if [ ! -f "$MODEL" ]; then
-    echo "setup.sh: downloading the camera model"
-    mkdir -p camera_detection
-    curl -fL -o "$MODEL" https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11n-pose.pt || exit 1
-fi
 
 echo
 echo "setup.sh: done. run the alarm with ./run.sh"

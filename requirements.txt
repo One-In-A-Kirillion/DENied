@@ -1,15 +1,9 @@
 # everything the alarm imports, pinned so everyone gets the same versions.
-# `./setup.sh` installs this.
+# `./setup.sh` installs this. same file on the laptop and the pi.
 
-# torch is the CPU-only build on purpose. the default one pulls in ~4 GB of NVIDIA
-# CUDA libraries that a laptop or a pi can't use. the CPU wheels exist for x86_64 and aarch64 (pi).
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0+cpu
-torchvision==0.29.2+cpu
-
-# camera: person detection. also brings opencv-python (the cv2 import), numpy and nvidia-ml-py
-ultralytics==8.4.224
-opencv-python==5.1.0.95
+# camera: person detection. onnxruntime runs the model, opencv does the image work
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
 numpy==2.5.5
 
 # dashboard + phone notifications

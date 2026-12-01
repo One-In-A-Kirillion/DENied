@@ -55,30 +55,32 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 
 ## setup
 
-everybody uses the same python packages, pinned in `requirements.txt`. build your environment once with:
+same steps on the laptop and the pi. python 3.10 or newer (the pi uses 3.13).
 
 ```
-./setup.sh           # makes .venv, installs everything, downloads the camera model (needs python 3.10+)
+git pull
+./setup.sh           # makes .venv and installs everything from requirements.txt
 ./setup.sh --fresh   # deletes .venv and rebuilds it, if it ever gets messed up
+./run.sh             # runs the alarm
 ```
 
-don't commit `.venv` (it's about 1.6 GB and specific to your machine). it's in `.gitignore`.
+don't commit `.venv` (it's specific to your machine). it's in `.gitignore`.
 
-torch is the cpu-only build on purpose (the default one drags in about 4 GB of nvidia libraries that we can't use).
-the camera model (`camera_detection/yolo11n-pose.pt`) is downloaded by `setup.sh` rather than kept in git.
+the camera runs the yolo11n person detector through onnxruntime. the model is `camera_detection/yolo11n.onnx`
+and it's in git. it's a plain export of ultralytics' `yolo11n.pt` at 320px. torch isn't used at all, so there's no
+gpu stack to install.
 
 if you add a package, put it in `requirements.txt` with its version so everyone else gets it too.
 
-on the pi, also:
+on the pi, first:
 
 ```
-sudo raspi-config        # turn on spi and i2c
-sudo apt install mpg123
+sudo raspi-config                                    # turn on spi and i2c
+sudo apt install mpg123 python3-venv python3-dev build-essential
 ```
 
-`ultralytics` pulls in `opencv-python` (that's the `cv2` import) and `numpy` by itself. the pi-only packages
-(`spidev`, `RPi.GPIO`) are skipped automatically on other machines. (on a pi without a screen you can swap in
-`opencv-python-headless` if the normal one gives you trouble. on a pi 5 `RPi.GPIO` may not work, then try `lgpio`.)
+`spidev` and `RPi.GPIO` are built from source on the pi, which is why it needs the compiler packages above. they're
+skipped on other machines. the camera uses 4 cpu threads (set in `camera.py` as `THREADS`).
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
 to a long random topic, and set it before running:
@@ -135,12 +137,12 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 | `src/rfid.py` | the card side: allowed list, scan loop, accept/reject/add/remove |
 | `src/mfrc522.py` | low level rc522 driver (spi registers, reading a card's uid) |
 | `src/thermal.py` | amg8833 thermal sensor, reports a trip when something warm moves |
-| `src/camera.py` | yolo person detection, reports confirm/clear |
+| `src/camera.py` | yolo person detection (onnxruntime), reports confirm/clear |
 | `src/clock.py` | weekly arming schedule (saved in `schedule.json`). sleeps until the next window start/end and gets woken when the schedule is edited |
 | `src/output.py` | siren/alert led, and the green/red scan leds |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
-| `camera_detection/` | the yolo model and the original camera experiments |
+| `camera_detection/` | the yolo11n.onnx model and the original camera experiments |
 | `MVP/`, `Archive/` | old versions, kept for reference |
 
 ## testing without the pi

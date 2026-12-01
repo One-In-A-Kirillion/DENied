@@ -1,4 +1,4 @@
-"""Person detection for the alarm, using a webcam and the YOLO11n-pose model.
+"""Person detection for the alarm, using a webcam and the YOLO11n detect model (ONNX Runtime).
 
     camera = Camera(on_confirm=..., on_clear=..., on_error=...)
     camera.activate()     # returns immediately; checks in a background thread
@@ -13,26 +13,41 @@ confirms. It prints the problem and calls on_error(message). No alert.
 To try it on its own (needs the webcam): python3 test_camera.py
 """
 
+import os
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
 
 import cv2
 import numpy as np
+import onnxruntime as ort
 from cv2.typing import MatLike
 
-if TYPE_CHECKING:
-    from ultralytics.engine.results import Results # only for type hints (ultralytics loads lazily)
+# (x1, y1, x2, y2, score) of one person, in the coordinates of the frame we passed in
+Detection = tuple[float, float, float, float, float]
 
-
-MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo11n-pose.pt"
+# the exported yolo11n detect model (made from yolo11n.pt at 320px, see README)
+MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo11n.onnx"
 CAMERA_INDEX = 0
 MIN_CONFIDENCE = 0.5     # how sure the model must be that it sees a person
+IOU_THRESHOLD = 0.45     # boxes overlapping more than this count as the same person
+# cpu threads for the model. set explicitly: leaving it to onnxruntime was 5x slower here.
+# the pi 4 has 4 cores, so 4 is the max worth using on the pi.
+THREADS = max(1, min(4, os.cpu_count() or 1))
 FRAMES_TO_CONFIRM = 2    # frames in a row with a person before confirming
 CHECK_DURATION = 8.0     # seconds of looking, after the webcam opens (alarm.py builds TIME_FOR_VERIFY from it)
 IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
+
+
+def _draw(frame: MatLike, detections: list[Detection]) -> MatLike:
+    """A copy of the frame with a box and score drawn on each person (the photo we send)."""
+    img = frame.copy()
+    for x1, y1, x2, y2, score in detections:
+        cv2.rectangle(img, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
+        cv2.putText(img, f"person {score:.2f}", (int(x1), max(15, int(y1) - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+    return img
 
 
 class Camera:
@@ -44,8 +59,6 @@ class Camera:
         model_path: Path | str = MODEL_PATH,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
-        from ultralytics import YOLO
-
         self.on_confirm = on_confirm
         self.on_clear = on_clear
         self.on_error = on_error # includes message
@@ -58,7 +71,12 @@ class Camera:
 
         if not Path(model_path).is_file():
             raise FileNotFoundError(f"Camera: model not found at {model_path}")
-        self._model = YOLO(str(model_path))
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = THREADS
+        options.inter_op_num_threads = 1
+        options.log_severity_level = 3   # quiet the thread-affinity chatter on some machines
+        self._session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+        self._input = self._session.get_inputs()[0].name
         # The first prediction is slow, so do it now instead of during an intrusion.
         self._detect(np.zeros((480, 640, 3), dtype=np.uint8))
 
@@ -100,11 +118,40 @@ class Camera:
         with self._lock:
             return self._image
 
-    def _detect(self, frame: MatLike) -> "Results":
-        results = cast("list[Results]", self._model(
-            frame, imgsz=IMAGE_SIZE, conf=MIN_CONFIDENCE, classes=[0], verbose=False
-        ))
-        return results[0]
+    def _detect(self, frame: MatLike) -> list[Detection]:
+        """Finds the people in one frame. Returns boxes in the frame's own coordinates."""
+        # letterbox: scale the frame to fit IMAGE_SIZE without stretching it
+        h, w = frame.shape[:2]
+        scale = IMAGE_SIZE / max(h, w)
+        nw, nh = round(w * scale), round(h * scale)
+        px, py = (IMAGE_SIZE - nw) // 2, (IMAGE_SIZE - nh) // 2
+        canvas = np.full((IMAGE_SIZE, IMAGE_SIZE, 3), 114, np.uint8)
+        canvas[py:py + nh, px:px + nw] = cv2.resize(frame, (nw, nh))
+        blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+
+        # output is (84, N): centre x, centre y, width, height, then 80 class scores.
+        # class 0 is person.
+        out = self._session.run(None, {self._input: blob})[0][0]
+        scores = out[4]
+        keep = scores >= MIN_CONFIDENCE
+        if not keep.any():
+            return []
+        cx, cy, bw, bh = out[0][keep], out[1][keep], out[2][keep], out[3][keep]
+        kept_scores = scores[keep]
+        boxes = [[float(x - bw_ / 2), float(y - bh_ / 2), float(bw_), float(bh_)]
+                 for x, y, bw_, bh_ in zip(cx, cy, bw, bh)]   # NMSBoxes wants x, y, w, h
+
+        # remove duplicate boxes around the same person
+        chosen = cv2.dnn.NMSBoxes(boxes, kept_scores.tolist(), MIN_CONFIDENCE, IOU_THRESHOLD)
+        detections: list[Detection] = []
+        for i in (int(j) for j in np.array(chosen).reshape(-1)):
+            x, y, bw_, bh_ = boxes[i]
+            detections.append((
+                (x - px) / scale, (y - py) / scale,
+                (x + bw_ - px) / scale, (y + bh_ - py) / scale,
+                float(kept_scores[i]),
+            ))
+        return detections
 
     def _run(self, stop: threading.Event) -> None:
         capture: cv2.VideoCapture | None = None
@@ -125,17 +172,18 @@ class Camera:
                     stop.wait(0.05)
                     continue
 
-                result = self._detect(cv2.resize(frame, (640, 480)))
+                small = cv2.resize(frame, (640, 480))
+                detections = self._detect(small)
                 frames_checked += 1
 
-                if result.boxes is None or len(result.boxes) == 0:
+                if not detections:
                     frames_in_a_row = 0
                     continue
 
                 saw_person = True
                 frames_in_a_row += 1
                 if frames_in_a_row >= FRAMES_TO_CONFIRM:
-                    encoded, jpeg = cv2.imencode(".jpg", result.plot())
+                    encoded, jpeg = cv2.imencode(".jpg", _draw(small, detections))
                     image = jpeg.tobytes() if encoded else None
                     self._report(stop, self.on_confirm, image)
                     return
