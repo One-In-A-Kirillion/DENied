@@ -33,7 +33,6 @@
 #   (I2C bus 1). The INT wire is not connected and not needed: the sensor keeps
 #   an "interrupt happened" flag that we read over the same two I2C wires.
 # =============================================================================
-
 import time
 import threading
 from collections import deque
