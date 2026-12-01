@@ -278,6 +278,43 @@ class ThermalTests(unittest.TestCase):
         time.sleep(1.5)
         self.assertEqual(trips, [])
 
+    def test_standing_still_does_not_raise_the_limit(self) -> None:
+        t, _, _ = self.make()
+        with patch.object(thermal.time, "monotonic") as clock_now:
+            clock_now.return_value = 1000.0
+            t._update_limit(25.0)                  # empty room
+            clock_now.return_value += 60
+            t._update_limit(33.0)                  # somebody standing still
+            self.assertEqual(t._limit, 25.0)
+            clock_now.return_value += thermal.RECALIBRATE_EVERY_S
+            for _ in range(5):                     # a slow raise, once
+                t._update_limit(33.0)
+            self.assertEqual(t._limit, 25.0 + thermal.MAX_RAISE_C)
+            t._update_limit(24.0)                  # lower is always fine
+            self.assertEqual(t._limit, 24.0)
+
+    def test_sees_someone_who_stood_still_first(self) -> None:
+        t, trips, _ = self.make()
+        count = [0]
+        walking = threading.Event()
+        limit = [99.0]
+
+        def pixels() -> list[float]:
+            count[0] += 1
+            shift = count[0] * 8 if walking.is_set() else 0
+            return [30.0 if (i + shift) % 64 < 12 else 22.0 for i in range(64)]
+
+        t.read_pixels = pixels   # type: ignore[method-assign]
+        t.set_interrupt_levels = lambda upper_c, *_: limit.__setitem__(0, upper_c)   # type: ignore[method-assign]
+        t.interrupt_flag = lambda: 30.0 > limit[0]   # type: ignore[method-assign]
+        t._limit = 25.0          # from when the room was empty
+        t._raised_at = time.monotonic()
+        t.activate(fresh=False)
+        time.sleep(3)
+        self.assertEqual(trips, [])
+        walking.set()
+        self.assertTrue(wait_for(lambda: trips))
+
     def test_unexpected_error_does_not_kill_it(self) -> None:
         t, trips, errors = self.make()
         results: list[Any] = [ValueError("x"), True]

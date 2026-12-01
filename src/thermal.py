@@ -29,7 +29,9 @@
 #   the room as it warms and cools through the day.
 #   If the room is NOT quiet during a re-look (or when the alarm re-arms after an
 #   alert or false alarm), the last good limit is kept, so an intruder who keeps
-#   moving can't stop it from watching.
+#   moving can't stop it from watching. A re-look can lower the limit freely but only
+#   raise it slowly (MAX_RAISE_C), so an intruder who stands still can't become part
+#   of the "quiet room" and turn invisible.
 #
 # WIRING THIS FILE EXPECTS (Raspberry Pi 4)
 #   Sensor Vin -> pin 1 (3V3), GND -> pin 6, SDA -> pin 3, SCL -> pin 5
@@ -93,6 +95,11 @@ BASELINE_FRAMES = 20
 # How often (seconds) to re-look at the room while armed and nothing is happening.
 #   Room temperature changes quickly? Lower it (60). Very stable room? Raise it (900).
 RECALIBRATE_EVERY_S = 300
+
+# While armed, the most (deg C) the limit may go UP per RECALIBRATE_EVERY_S.
+#   Bigger = follows a warming room faster, but someone standing still blends in
+#   faster too. Smaller = a room that heats up quickly causes more camera checks.
+MAX_RAISE_C = 0.5
 
 # After the sensor's flag goes up, how many seconds to wait for actual movement
 # before deciding it was a false alarm.
@@ -158,6 +165,7 @@ class Thermal:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()   # each activation gets its own
         self._limit: float | None = None # last good "too hot" limit (None = no quiet look yet)
+        self._raised_at = 0.0            # when the limit was first set or last went up
 
         try:
             self.bus.write_byte_data(addr, REG_POWER, 0x00)  # normal power mode (awake, measuring)
@@ -259,13 +267,14 @@ class Thermal:
         if stop.is_set():
             return False
         if hottest is not None:
-            self._limit = TRIGGER_TEMP_C if TRIGGER_TEMP_C is not None else hottest + TRIGGER_MARGIN_C
+            self._update_limit(TRIGGER_TEMP_C if TRIGGER_TEMP_C is not None else hottest + TRIGGER_MARGIN_C)
         elif self._limit is None:        # something was moving, and no earlier limit to use
             self._note_not_quiet()
             return False
         self._not_quiet_since = None
         self._not_quiet_warned = False
 
+        assert self._limit is not None   # set just above, or an earlier one is being kept
         self.set_interrupt_levels(self._limit)
         self.clear_interrupt()
         self.enable_interrupt()
@@ -273,6 +282,22 @@ class Thermal:
             return False                 # nothing happened (or told to stop)
 
         return self._movement_within(stop, CONFIRM_WINDOW_S)
+
+    def _update_limit(self, new: float) -> None:
+        """
+        Takes over the limit from a quiet look. The first one after arming and lower ones
+        count as they are. Higher ones only a little at a time: the extra heat may be a
+        person standing still.
+        """
+        now = time.monotonic()
+        if self._limit is None:
+            self._limit = new
+            self._raised_at = now
+        elif new <= self._limit:
+            self._limit = new
+        elif now - self._raised_at >= RECALIBRATE_EVERY_S:
+            self._limit = min(new, self._limit + MAX_RAISE_C)
+            self._raised_at = now
 
     def _note_not_quiet(self) -> None:
         """
