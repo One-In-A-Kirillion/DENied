@@ -7,7 +7,7 @@
 #
 # afterwards:
 #   systemctl --user status denied-server
-#   journalctl --user -u denied-server -f      what it prints
+#   journalctl --user-unit=denied-server -f    what it prints
 #   systemctl --user restart denied-server     after a git pull
 # settings (SYNC_INTERVAL etc., see server/server.py) go in ~/.config/denied-server.env,
 # one NAME=value per line, then restart it.

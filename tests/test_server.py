@@ -221,6 +221,12 @@ class WebTests(TempDir):
         self.assertEqual(response.get_json(), {"ok": True, "kept": True})
         self.assertEqual(self.control.post("/api/v1/state", json={"state": "X"}).status_code, 400)
         self.assertEqual(self.store.view(True)["alarm"]["version"], 4)
+        self.sync.poke.assert_not_called()   # nothing waiting for it
+
+    def test_a_push_from_the_alarm_sends_the_waiting_command(self) -> None:
+        self.control.post("/api/v1/commands", json={"action": "arm"})
+        self.control.post("/api/v1/state", json=state(1))
+        self.assertEqual(self.sync.poke.call_count, 2)
 
     def test_page_is_read_from_disk_every_time(self) -> None:
         with self.control.get("/") as response:
@@ -372,6 +378,16 @@ class EndToEndTests(TempDir):
         self.assertTrue(wait_for(lambda: alarm.commands == ["arm"]))
         self.assertTrue(wait_for(lambda: self.alarm_state() == "ARMED"))
         self.assertIsNone(self.store.pending())
+
+    def test_alarm_coming_back_gets_the_command_before_the_next_sync(self) -> None:
+        self.sync.interval = 60
+        self.sync.start()
+        self.assertTrue(wait_for(lambda: self.store.link()[0] is False))   # first sync: alarm down
+        self.command("arm")
+        time.sleep(0.5)
+        self.assertIsNotNone(self.store.pending())
+        alarm, _ = self.start_alarm()   # pushes its state as it starts
+        self.assertTrue(wait_for(lambda: alarm.commands == ["arm"], timeout=3))
 
     def test_sync_catches_a_change_that_was_never_pushed(self) -> None:
         alarm, the_link = self.start_alarm(push=False)

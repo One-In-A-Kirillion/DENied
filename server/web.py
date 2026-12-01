@@ -14,7 +14,8 @@ routes, both apps:
     GET  /api/v1/state           cached alarm state + whether the alarm is reachable.
                                  public: state name and version only, no log
 control app only:
-    POST /api/v1/state           the alarm pushing its state (newer wins, see store.py)
+    POST /api/v1/state           the alarm pushing its state (newer wins, see store.py).
+                                 also sends a waiting command right away
     POST /api/v1/commands        {"action": "arm" | "disarm"}: queued, pushed in the
                                  background, answers 202 right away
     GET  /api/v1/commands/pending
@@ -76,6 +77,10 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool) -> Flask
             kept = store.offer_state(_body())
         except ValueError as err:
             return jsonify(error=str(err)), 400
+        # the alarm just showed it's up (it pushes when it starts too): a command that
+        # couldn't reach it doesn't have to wait for the next sync
+        if store.pending() is not None:
+            sync.poke()
         return jsonify(ok=True, kept=kept)
 
     @app.post("/api/v1/commands")

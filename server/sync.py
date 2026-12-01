@@ -12,7 +12,8 @@ each sync (right away at start, then every `interval` s):
     1. ask the alarm for its state and keep it if it's newer than ours. the alarm
        also pushes its state whenever it changes, so this only catches lost pushes
        (and a reboot on either side)
-    2. push the pending command again, if the last push didn't get through
+    2. push the pending command again, if the last push didn't get through. (web.py
+       also pokes us when the alarm pushes its state, so it usually goes sooner)
 (inference device health checks get added here later.)
 """
 
