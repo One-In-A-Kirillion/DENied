@@ -7,7 +7,7 @@ and not stealing all ur money
 
 it watches a room with a thermal sensor, double checks with a camera so a warm
 wall or a pet doesn't set it off, and if it really is a person it sets off a
-siren, flashes an led, and sends a photo to your phone. you arm/disarm it with an
+siren, blinks an led, and sends a photo to your phone. you arm/disarm it with an
 rfid card, a weekly schedule, or the web dashboard.
 
 ## how it works
@@ -15,8 +15,8 @@ rfid card, a weekly schedule, or the web dashboard.
 ```
  inputs                         alarm.py                        outputs
  ------                      ----------------                   -------
- rfid reader  --\            one event queue +                  siren / alert led
- thermal      ---\           a state machine     ---------->    green/red scan leds
+ rfid reader  --\            one event queue +                  siren (bluetooth speaker)
+ thermal      ---\           a state machine     ---------->    rgb led (alert + scans)
  camera       ----> Event -> DISARMED > ARMED                   phone notification
  schedule     ---/           > VERIFYING > ALERT                dashboard log
  dashboard    --/              > COOLDOWN
@@ -42,15 +42,14 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 |---|---|
 | RC522 rfid reader | SDA GPIO8 (CE0), SCK GPIO11, MOSI GPIO10, MISO GPIO9, IRQ GPIO22, RST GPIO25, 3.3V, GND |
 | AMG8833 thermal sensor | I2C bus 1: SDA pin 3, SCL pin 5, Vin pin 1 (3.3V), GND pin 6 |
-| alert led | GPIO5 |
-| buzzer (only if `SPEAKER_SET = False` in `output.py`) | GPIO17 |
-| green led (card ok) | GPIO13 |
-| red led (card rejected) | GPIO14 |
+| rgb led (common cathode) | red GPIO18, green GPIO23, blue GPIO24, long leg to GND. one resistor (220-330 ohm) per color |
 | camera | pi camera module on the ribbon connector (picamera2), or a usb webcam if there is no pi camera. index 0 |
-| speaker | plays `media/intruder.mp3` with `mpg123` |
+| bluetooth speaker | plays `media/intruder.mp3` with `mpg123`, on the pi's default audio output |
 
 - the RC522 is 3.3V only. don't give it 5V
-- GPIO14 is also the pi's serial TX pin, so if that led acts weird, turn off the serial console
+- the one rgb led does everything: blinking red = alert, 1 s of green = card ok, 1 s of solid red = card rejected
+  (a scan during an alert shows for that second, then the blinking comes back). common anode led? set
+  `COMMON_ANODE = True` in `output.py`
 - pins live as constants at the top of `mfrc522.py`, `output.py`, `thermal.py` and `camera.py`
 
 ## setup
@@ -79,6 +78,18 @@ on the pi, first:
 sudo raspi-config                                    # turn on spi and i2c
 sudo apt install mpg123 python3-venv python3-dev build-essential python3-lgpio python3-picamera2
 ```
+
+then pair the bluetooth speaker (as the same user that runs the alarm, not with sudo) and make it the default output:
+
+```
+bluetoothctl                                         # then: scan on, pair <MAC>, trust <MAC>, connect <MAC>
+wpctl status                                         # find the speaker's number under Sinks
+wpctl set-default <number>
+mpg123 media/intruder.mp3                            # should come out of the speaker
+```
+
+`trust` makes it reconnect by itself. the alarm can't tell whether the speaker is connected: if it's off or asleep
+the siren is silent or plays somewhere else, so pick one without auto power-off (or turn that off).
 
 `spidev` and `RPi.GPIO` are built from source on the pi, which is why it needs the compiler packages above. they're
 skipped on other machines.
@@ -128,7 +139,7 @@ the card logic (`src/rfid.py`) keeps the list of allowed cards in `src/cards.jso
 hex strings like `["deadbeef"]`. that file is in `.gitignore`, so your card ids
 stay off github. the file gets created/updated automatically.
 
-- known card: arms the alarm if it's disarmed, disarms it otherwise (green led)
+- known card: arms the alarm if it's disarmed, disarms it otherwise (green flash)
 - unknown card: nothing happens except a red flash (and it shows in the dashboard log with its id)
 - add or remove a card: press Add / remove card on the dashboard, then scan the card within
   10 seconds. unknown cards get added, known ones get removed
@@ -151,7 +162,7 @@ moved to `src/cards.json.bad` and the list starts empty.
 | `src/camera.py` | yolo person detection (onnxruntime), reports confirm/clear |
 | `src/picam.py` | opens the pi camera (picamera2) or a webcam (opencv), same interface for both |
 | `src/clock.py` | weekly arming schedule (saved in `schedule.json`). sleeps until the next window start/end and gets woken when the schedule is edited |
-| `src/output.py` | siren/alert led, and the green/red scan leds |
+| `src/output.py` | siren, and the rgb led (alert blinking, scan flashes) |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
 | `camera_detection/` | the yolo11n.onnx model used by the camera |
@@ -195,5 +206,5 @@ and mistakes get caught while you type. when you add or change code:
 ## status
 
 - the rfid reader (both `mfrc522.py` and `rfid.py`), the new events and the cleanup code are written but have not been tested on the pi yet
-- add/remove card events are logged but don't flash the leds yet
+- add/remove card events are logged but don't flash the led yet
 - the thermal and camera timing/thresholds are tested against fake sensors only. the real numbers (jitter, how fast yolo runs, how long the webcam takes to open) need checking on the pi

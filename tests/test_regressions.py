@@ -78,6 +78,7 @@ class AlarmTests(TempFiles):
         super().setUp()
         for target, value in (("Camera", MagicMock()), ("Thermal", MagicMock()), ("RFID", MagicMock()),
                               ("Clock", MagicMock()), ("AlertOutput", MagicMock()), ("AuthOutput", MagicMock()),
+                              ("StatusLed", MagicMock()),
                               ("EXIT_DELAY", 0), ("ALERT_DURATION", 0.1), ("COOLDOWN_DURATION", 0.1)):
             p = patch.object(alarm, target, value)
             p.start()
@@ -199,10 +200,67 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(camera.MODEL_PATH.is_file())
 
     def test_missing_mpg123_does_not_raise(self) -> None:
-        alert = output.AlertOutput()
+        alert = output.AlertOutput(MagicMock())
         with patch.object(output, "Popen", side_effect=FileNotFoundError("mpg123")):
             alert.on()
         alert.off()
+
+
+class StatusLedTests(unittest.TestCase):
+    """The led is shared: alert blinking and card flashes mustn't lose each other."""
+
+    def setUp(self) -> None:
+        p = patch.object(output, "FLASH_TIME", 0.15)
+        p.start()
+        self.addCleanup(p.stop)
+        self.shown: list[Any] = []   # everything the led was told to show
+        shown = self.shown
+
+        class FakeRGBLED:
+            def __init__(self, *_: Any, **__: Any) -> None: pass
+            def __setattr__(self, name: str, value: Any) -> None: shown.append(value)
+            def blink(self, on_color: Any) -> None: shown.append("blink")
+            def close(self) -> None: shown.append("closed")
+
+        with patch.object(output, "RGBLED", FakeRGBLED):
+            self.led = output.StatusLed()
+        self.addCleanup(self.led.close)
+
+    def test_flash_ends_off(self) -> None:
+        self.led.flash(output.GREEN)
+        time.sleep(0.4)
+        self.assertEqual(self.shown, [output.GREEN, output.OFF])
+
+    def test_alert_comes_back_after_a_rejected_card(self) -> None:
+        self.led.alert(True)
+        self.led.flash(output.RED)
+        time.sleep(0.4)
+        self.assertEqual(self.shown, ["blink", output.RED, "blink"])
+
+    def test_disarming_card_shows_green_then_off(self) -> None:
+        self.led.alert(True)
+        self.led.flash(output.GREEN)   # get_event()
+        self.led.alert(False)          # do_alert() ending
+        self.assertEqual(self.shown, ["blink", output.GREEN])
+        time.sleep(0.4)
+        self.assertEqual(self.shown, ["blink", output.GREEN, output.OFF])
+
+    def test_second_flash_gets_its_full_time(self) -> None:
+        self.led.flash(output.GREEN)
+        time.sleep(0.1)
+        self.led.flash(output.RED)
+        time.sleep(0.1)
+        self.assertEqual(self.shown, [output.GREEN, output.RED])
+        time.sleep(0.3)
+        self.assertEqual(self.shown, [output.GREEN, output.RED, output.OFF])
+
+    def test_nothing_after_close(self) -> None:
+        self.led.flash(output.GREEN)
+        self.led.close()
+        self.led.flash(output.RED)
+        self.led.alert(True)
+        time.sleep(0.3)
+        self.assertEqual(self.shown, [output.GREEN, "closed"])
 
 
 class CameraTests(unittest.TestCase):

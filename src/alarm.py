@@ -45,7 +45,7 @@ from rfid import RFID
 from thermal import Thermal
 from camera import Camera, CHECK_DURATION
 from clock import Clock
-from output import AlertOutput, AuthOutput
+from output import AlertOutput, AuthOutput, StatusLed
 
 EXIT_DELAY = 10 # s after arming before thermal goes live
 TIME_FOR_VERIFY = CHECK_DURATION + 4 # +4 s for the webcam to open
@@ -123,9 +123,11 @@ class AlarmSystem:
         )
 
         # outputs
-        self.alert = AlertOutput()
+        self.led = StatusLed() # one rgb led, shared by both
+        self._cleanups.append(("led", self.led.close))
+        self.alert = AlertOutput(self.led)
         self._cleanups.append(("alert", self.alert.off))
-        self.auth = AuthOutput() # green/red led for scans
+        self.auth = AuthOutput(self.led) # green/red flash for scans
 
     def get_event(self, timeout: float | None) -> Event:
         if self._pending:

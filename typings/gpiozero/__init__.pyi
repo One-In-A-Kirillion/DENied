@@ -10,13 +10,19 @@ class OutputDevice(Device):
     def off(self) -> None: ...
     def toggle(self) -> None: ...
 
-class LED(OutputDevice):
-    def __init__(self, pin: int) -> None: ...
-    def blink(self, on_time: float = 1, off_time: float = 1, n: int | None = None, background: bool = True) -> None: ...
-
-class Buzzer(OutputDevice):
-    def __init__(self, pin: int) -> None: ...
-    def beep(self, on_time: float = 1, off_time: float = 1, n: int | None = None, background: bool = True) -> None: ...
+class RGBLED(Device):
+    color: tuple[float, float, float]
+    def __init__(self, red: int, green: int, blue: int, *, active_high: bool = True, pwm: bool = True) -> None: ...
+    def blink(
+        self,
+        on_time: float = 1,
+        off_time: float = 1,
+        *,
+        on_color: tuple[float, float, float] = (1, 1, 1),
+        off_color: tuple[float, float, float] = (0, 0, 0),
+        n: int | None = None,
+        background: bool = True,
+    ) -> None: ...
 
 class Button(Device):
     when_activated: Callable[[], None] | None

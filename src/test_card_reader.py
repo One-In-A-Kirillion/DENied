@@ -10,7 +10,7 @@ makes an RFID directly, prints every scan, starts manage mode on demand.
     python3 test_card_reader.py --button-pin 26 --hold 0.5
 
 button: one leg to the pin, other to GND (internal pull-up, no resistor). use a
-free pin, 26 or 6 (alarm uses 5, 13, 14, 17, 24, 25, spi, i2c).
+free pin, 26 or 6 (alarm uses 18, 22, 23, 24, 25, spi, i2c).
 
 same cards.json as the real alarm. ctrl+c to quit.
 """
