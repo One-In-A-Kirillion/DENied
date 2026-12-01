@@ -36,7 +36,7 @@ every input just drops an event in the queue and `AlarmSystem.run()` reads it.
 the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
 `TIME_FOR_VERIFY` is built from the camera's `CHECK_DURATION`, so change the camera's number and it follows.
 
-## hardware (raspberry pi 4)
+## hardware: raspberry pi 4 (or 5? idk)
 
 | part | connection |
 |---|---|
