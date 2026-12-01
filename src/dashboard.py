@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request
 from flask.typing import ResponseReturnValue
+from werkzeug.serving import make_server
 
 from clock import Clock
 from notif import Notifier
@@ -472,10 +473,12 @@ def start_dashboard(alarm: AlarmLike, host: str = "127.0.0.1", port: int = 5055)
     """Serve the dashboard in a background thread and return immediately."""
     if host not in ("127.0.0.1", "localhost") and not os.environ.get("DASHBOARD_PASSWORD"):
         print("Dashboard: WARNING, reachable from other machines with no DASHBOARD_PASSWORD set")
-    app = create_app(alarm)
-    threading.Thread(
-        target=lambda: app.run(host=host, port=port, threaded=True, use_reloader=False),
-        name="dashboard",
-        daemon=True,
-    ).start()
+    try:
+        # makes the socket here and not in the thread, so a taken port gets noticed
+        server = make_server(host, port, create_app(alarm), threaded=True)
+    except (OSError, SystemExit): # werkzeug exits when the port is taken
+        # the alarm still works with cards + schedule, so don't take it down too
+        print(f"Dashboard: NOT RUNNING, can't use {host}:{port}. Anything open there is NOT this alarm")
+        return
+    threading.Thread(target=server.serve_forever, name="dashboard", daemon=True).start()
     print(f"Dashboard: http://{host}:{port}")

@@ -6,11 +6,13 @@ needs flask and requests. everything tied to hardware is faked.
 """
 
 import os
+import socket
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -455,6 +457,22 @@ class DashboardTests(TempFiles):
     def test_odd_json_bodies(self) -> None:
         self.assertEqual(self.client.post("/api/toggle", json=[1]).status_code, 200)
         self.assertEqual(self.client.post("/api/cards/remove", json=[1]).status_code, 404)
+
+    def test_taken_port_is_reported(self) -> None:
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            with patch("builtins.print") as printed:
+                dashboard.start_dashboard(self.alarm, port=taken.getsockname()[1])
+        self.assertIn("NOT RUNNING", printed.call_args.args[0])
+
+    def test_server_serves(self) -> None:
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        dashboard.start_dashboard(self.alarm, port=port)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as response:
+            self.assertEqual(response.status, 200)
 
     def test_failed_card_removal(self) -> None:
         self.alarm.rfid._save_uids = MagicMock(side_effect=OSError("disk"))
