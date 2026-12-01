@@ -29,9 +29,9 @@ every input just drops an event in the queue and `AlarmSystem.run()` reads it.
 |---|---|---|
 | DISARMED | nothing is watching | card / schedule / dashboard arms it |
 | ARMED | thermal sensor is on (10 s after you arm it, so you can walk away) | a trip goes to VERIFYING. card / schedule / dashboard disarms |
-| VERIFYING | camera looks for a person (12 s: 8 s of looking + a few to open the webcam) | person goes to ALERT, otherwise back to armed/disarmed |
+| VERIFYING | camera looks for a person (12 s: 8 s of looking + a few to open the webcam) | person goes to ALERT, otherwise (or if the camera fails) back to armed/disarmed |
 | ALERT | siren + led on, phone notified with a photo (30 s) | goes to COOLDOWN. card / dashboard disarms |
-| COOLDOWN | stays quiet so one intruder doesn't spam you (60 s) | back to armed/disarmed. card / dashboard disarms |
+| COOLDOWN | stays quiet so one intruder doesn't spam you (30 s) | back to armed/disarmed. card / dashboard disarms |
 
 the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
 `TIME_FOR_VERIFY` is built from the camera's `CHECK_DURATION`, so change the camera's number and it follows.
@@ -55,7 +55,8 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 
 ## setup
 
-same steps on the laptop and the pi. python 3.10 or newer (the pi uses 3.13).
+same steps on the laptop and the pi. python 3.10 to 3.14 (the pi uses 3.13; onnxruntime
+has no build for 3.15 yet).
 
 ```
 git pull
@@ -92,7 +93,7 @@ normal webcam, and both hand `camera.py` the same BGR frames. if `.venv` was mad
 `python3-picamera2`, rebuild it with `./setup.sh --fresh` so it can see it.
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
-to a long random topic, and set it before running:
+to a long random topic, and set it before running (without `NTFY_TOPIC` nothing gets sent to your phone):
 
 | environment variable | what it does |
 |---|---|
@@ -129,11 +130,12 @@ stay off github. the file gets created/updated automatically.
 
 - known card: arms the alarm if it's disarmed, disarms it otherwise (green led)
 - unknown card: nothing happens except a red flash (and it shows in the dashboard log with its id)
-- add or remove a card: call `alarm.rfid.manage_next_card()`, then scan the card within
+- add or remove a card: press Add / remove card on the dashboard, then scan the card within
   10 seconds. unknown cards get added, known ones get removed
 - every scan, add and remove is logged on the dashboard with the card's id
 
-if you ever get locked out, just edit or delete `src/cards.json` and restart.
+if you ever get locked out, just edit or delete `src/cards.json` and restart. if the file can't be read, it's
+moved to `src/cards.json.bad` and the list starts empty.
 
 ## files
 
@@ -153,9 +155,16 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
 | `src/dashboard.py` | the web dashboard |
 | `camera_detection/` | the yolo11n.onnx model used by the camera |
-| `MVP/`, `Archive/` | old versions, kept for reference |
+| `media/` | the siren sound |
+| `tests/` | regression tests with fake hardware |
 
 ## testing without the pi
+
+from the repo root, after `./setup.sh` (no hardware needed, nothing gets sent):
+
+```
+.venv/bin/python -m unittest discover tests
+```
 
 `RFID` takes an optional `reader=` argument, which can be any object with `scan_once()` and
 `close()` methods, so the card logic (accept, reject, add/remove, cooldown, `cards.json`) can be
@@ -178,7 +187,7 @@ and mistakes get caught while you type. when you add or change code:
 ## when things go wrong
 
 - **camera can't verify** (webcam won't open, no frames, a crash): no alert goes out. it's written to the
-  dashboard log as "Camera could not verify: ..."
+  dashboard log as "Camera could not verify: ..." (the same problem at most once a minute)
 - **thermal sensor can't be read, or the room never holds still for a minute**: also written to the dashboard
   log, once per problem
 - the thermal motion settings (`MOTION_THRESHOLD_C`, `MIN_PIXELS_CHANGED` in `thermal.py`) were tuned on the real sensor
@@ -186,6 +195,5 @@ and mistakes get caught while you type. when you add or change code:
 ## status
 
 - the rfid reader (both `mfrc522.py` and `rfid.py`), the new events and the cleanup code are written but have not been tested on the pi yet
-- the dashboard doesn't have buttons for adding/removing cards yet (`manage_next_card()` isn't hooked up to anything)
 - add/remove card events are logged but don't flash the leds yet
 - the thermal and camera timing/thresholds are tested against fake sensors only. the real numbers (jitter, how fast yolo runs, how long the webcam takes to open) need checking on the pi

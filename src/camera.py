@@ -5,7 +5,7 @@
     camera.deactivate()   # stops checking and releases the camera
     camera.last_image()   # JPEG bytes of the confirmed person, or None
 
-Each activation calls at most one of on_confirm() or on_clear().
+Each activation calls at most one of on_confirm(), on_clear() or on_error().
 
 If a check can't be done (camera won't open, too few frames, crash) it never
 confirms. It prints the problem and calls on_error(message). No alert.
@@ -101,7 +101,8 @@ class Camera:
                 return  # already checking
             self._thread.join(timeout=2)
             if self._thread.is_alive():
-                print("Camera: previous check is still stopping, skipping this one")
+                # fresh Event: the old check's one is set, and _fail() skips stopped checks
+                self._fail(threading.Event(), "previous check is still stopping")
                 return
 
         with self._lock:

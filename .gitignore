@@ -4,4 +4,6 @@ src/__pycache__/
 *.DS_Store
 .venv/
 schedule.json
-src/cards.json
+src/cards.json*
+*.tmp
+detection.jpg

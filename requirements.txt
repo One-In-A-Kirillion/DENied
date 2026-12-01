@@ -4,9 +4,13 @@
 # camera: person detection. onnxruntime runs the model, opencv does the image work.
 # the pi camera itself goes through picamera2, which only comes from apt (python3-picamera2),
 # not pip, so it isn't listed here. without it the camera falls back to a usb webcam
-onnxruntime==1.32.0
+# (older python can't have the newest onnxruntime and numpy, hence the extra lines)
+onnxruntime==1.32.0 ; python_version >= "3.11"
+onnxruntime==1.23.2 ; python_version < "3.11"
 opencv-python-headless==5.1.0.95
-numpy==2.5.5
+numpy==2.5.5 ; python_version >= "3.12"
+numpy==2.3.5 ; python_version == "3.11"
+numpy==2.2.6 ; python_version < "3.11"
 
 # dashboard + phone notifications
 flask==3.1.3

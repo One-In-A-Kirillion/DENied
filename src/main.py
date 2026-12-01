@@ -1,16 +1,26 @@
+import signal
+
 from alarm import AlarmSystem
 from dashboard import start_dashboard
 
 
+# `kill` / systemd stop (SIGTERM) should shut down the same way ctrl+c does
+def _terminate(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     print("wsp gng")
+    signal.signal(signal.SIGTERM, _terminate)
 
-    alarm = AlarmSystem()
-    start_dashboard(alarm)
-
-    # ctrl+c breaks out of run(), whose finally block shuts everything down
+    # ctrl+c breaks out of run(). the finally covers the dashboard failing to start too
     try:
-        alarm.run()
+        alarm = AlarmSystem() # cleans up after itself if it fails
+        try:
+            start_dashboard(alarm)
+            alarm.run()
+        finally:
+            alarm.shutdown()
     except KeyboardInterrupt:
         print("\nshutting down")
 

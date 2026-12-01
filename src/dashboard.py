@@ -18,7 +18,8 @@ import threading
 import time
 from queue import SimpleQueue
 from contextlib import AbstractContextManager
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request
 from flask.typing import ResponseReturnValue
@@ -88,7 +89,7 @@ input[type=time]{padding:3px;border:1px solid var(--ink);border-radius:0;backgro
 <section><h2>Schedule <button type="button" class="help" aria-label="Schedule help" aria-expanded="false" aria-controls="schedule-help">?</button></h2>
 <p class="helptext" id="schedule-help" hidden>The alarm arms at the start time and disarms at the end time. An end time earlier than the start runs overnight.</p>
 <div id="windows"></div>
-<div class="actions"><button id="add">Add window</button><button id="save">Save schedule</button><button id="import">Import</button><button id="export">Export</button><span id="msg"></span></div>
+<div class="actions"><button id="add" disabled>Add window</button><button id="save" disabled>Save schedule</button><button id="import" disabled>Import</button><button id="export" disabled>Export</button><span id="msg"></span></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 </section>
 <section><h2>Cards <button type="button" class="help" aria-label="Cards help" aria-expanded="false" aria-controls="cards-help">?</button></h2>
@@ -108,6 +109,18 @@ let knownCards = null;   // card list from the previous poll
 let wasManaging = false;
 let manageEnds = 0;      // browser clock time (ms) when scan mode runs out
 let cardNote = "";
+let cancelled = false;   // scan mode was ended by the Cancel button
+
+// returns {ok, data}. never throws, so a dead server or an error page can't leave the page stuck
+async function post(url, body) {
+  try {
+    const r = await fetch(url, {...JSON_POST, body: JSON.stringify(body === undefined ? {} : body)});
+    const data = await r.json().catch(() => ({}));
+    return {ok: r.ok, data: r.ok ? data : {error: data.error || "Error " + r.status}};
+  } catch (e) {
+    return {ok: false, data: {error: "Alarm not reachable"}};
+  }
+}
 
 async function refresh() {
   try {
@@ -154,7 +167,7 @@ function drawCards(cards, left) {
     const removed = knownCards.filter(c => !cards.includes(c));
     if (added.length) cardNote = "Card added: " + hexGroups(added[0]);
     else if (removed.length) cardNote = "Card removed: " + hexGroups(removed[0]);
-    else if (wasManaging && !managing) cardNote = "No card scanned";
+    else if (wasManaging && !managing) cardNote = cancelled ? "Cancelled" : "No card scanned";
   }
   knownCards = cards;
   wasManaging = managing;
@@ -173,7 +186,8 @@ function drawCards(cards, left) {
     rm.textContent = "Remove";
     rm.onclick = async () => {
       if (!confirm("Remove card " + hexGroups(c) + "?")) return;
-      await fetch("/api/cards/remove", {...JSON_POST, body: JSON.stringify({uid: c})});
+      const r = await post("/api/cards/remove", {uid: c});
+      if (!r.ok) cardNote = r.data.error;
       refresh();
     };
     row.append(name, rm);
@@ -189,18 +203,19 @@ setInterval(() => {
 }, 250);
 
 $("manage").onclick = async () => {
-  cardNote = "";
-  await fetch("/api/cards/manage", {method: "POST"});
+  cancelled = false;
+  const r = await post("/api/cards/manage");
+  cardNote = r.ok ? "" : r.data.error;
   refresh();
 };
 $("cancel").onclick = async () => {
-  await fetch("/api/cards/cancel", {method: "POST"});
+  cancelled = (await post("/api/cards/cancel")).ok;
   refresh();
 };
 
 $("toggle").onclick = async () => {
   $("toggle").disabled = true;  // stops a double click from toggling twice
-  await fetch("/api/toggle", {...JSON_POST, body: JSON.stringify({want: $("toggle").dataset.want})});
+  await post("/api/toggle", {want: $("toggle").dataset.want});
   setTimeout(refresh, 600);
 };
 
@@ -253,10 +268,9 @@ $("add").onclick = () => {
 };
 
 $("save").onclick = async () => {
-  const r = await fetch("/api/schedule", {...JSON_POST, body: JSON.stringify(windows)});
-  const data = await r.json();
-  if (r.ok) { windows = data; drawSchedule(); $("msg").textContent = "Saved"; }
-  else $("msg").textContent = data.error;
+  const r = await post("/api/schedule", windows);
+  if (r.ok) { windows = r.data; drawSchedule(); $("msg").textContent = "Saved"; }
+  else $("msg").textContent = r.data.error;
 };
 
 // export: download what's in the editor as schedule.json
@@ -287,9 +301,20 @@ $("file").onchange = async () => {
   }
 };
 
-(async () => {
-  windows = await (await fetch("/api/schedule")).json();
-  drawSchedule();
+// the schedule buttons stay off until this works: saving an editor that never loaded
+// would wipe the real schedule
+(async function loadSchedule() {
+  try {
+    const r = await fetch("/api/schedule");
+    if (!r.ok) throw new Error();
+    windows = await r.json();
+    drawSchedule();
+    ["add", "save", "import", "export"].forEach(id => { $(id).disabled = false; });
+    $("msg").textContent = "";
+  } catch (e) {
+    $("msg").textContent = "Couldn't load the schedule, retrying";
+    setTimeout(loadSchedule, 2000);
+  }
 })();
 (async function loop() {
   await refresh();
@@ -325,6 +350,12 @@ def _fmt(epoch: float) -> str:
     return time.strftime("%b %d %H:%M:%S", time.localtime(epoch))
 
 
+# the request's JSON object, or {} if it's anything else
+def _body() -> dict[str, Any]:
+    body = request.get_json(silent=True)
+    return cast("dict[str, Any]", body) if isinstance(body, dict) else {}
+
+
 def create_app(alarm: AlarmLike) -> Flask:
     app = Flask(__name__)
     password = os.environ.get("DASHBOARD_PASSWORD")
@@ -338,6 +369,14 @@ def create_app(alarm: AlarmLike) -> Flask:
             return None
         return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="DENied"'})
 
+    # browsers say which site a POST came from: other sites don't get to control the alarm
+    @app.before_request
+    def same_site_only() -> Response | None:
+        origin = request.headers.get("Origin")
+        if request.method == "POST" and origin is not None and urlsplit(origin).netloc != request.host:
+            return Response("Cross-site request refused", 403)
+        return None
+
     @app.get("/")
     def index() -> Response:
         return Response(PAGE, mimetype="text/html")
@@ -347,6 +386,8 @@ def create_app(alarm: AlarmLike) -> Flask:
         notifier = alarm.notifier
         entries = notifier.recent(10)  # newest first
         last_time = notifier.last_image_time
+        with alarm.rfid.lock: # the scan thread may be changing the set
+            cards = sorted(u.hex() for u in alarm.rfid.allowed_uids)
         return jsonify(
             state=alarm.state.name,
             notifications=[
@@ -361,21 +402,19 @@ def create_app(alarm: AlarmLike) -> Flask:
             ],
             photo_time=last_time if notifier.last_image else None,
             photo_when=_fmt(last_time) if notifier.last_image and last_time is not None else None,
-            cards=sorted(u.hex() for u in alarm.rfid.allowed_uids),
+            cards=cards,
             manage_left=round(alarm.rfid.manage_time_left(), 1),
         )
 
     @app.post("/api/toggle")
     def toggle() -> ResponseReturnValue:
         # Explicit arm/disarm events, so a stale page can't flip the alarm the wrong way.
-        body: dict[str, Any] = request.get_json(silent=True) or {}
-        want = body.get("want")
+        # The alarm logs it, if it actually changes anything.
+        want = _body().get("want")
         if want == "arm":
             alarm.events.put(Event.DASHBOARD_ARM)
-            alarm.notifier.log("Armed from dashboard")
         elif want == "disarm":
             alarm.events.put(Event.DASHBOARD_DISARM)
-            alarm.notifier.log("Disarmed from dashboard")
         return jsonify(state=alarm.state.name)
 
     @app.get("/photo.jpg")
@@ -392,9 +431,11 @@ def create_app(alarm: AlarmLike) -> Flask:
     @app.post("/api/schedule")
     def set_schedule() -> ResponseReturnValue:
         try:
-            alarm.clock.set_schedule(request.get_json(force=True))
+            alarm.clock.set_schedule(request.get_json(silent=True)) # not JSON = None = ValueError
         except (ValueError, TypeError) as err:
             return jsonify(error=str(err)), 400
+        except OSError as err:
+            return jsonify(error=f"couldn't save: {err}"), 500
         return jsonify(alarm.clock.get_schedule())
 
     @app.post("/api/cards/manage")
@@ -410,15 +451,17 @@ def create_app(alarm: AlarmLike) -> Flask:
     @app.post("/api/cards/remove")
     def cards_remove() -> ResponseReturnValue:
         # removes only: toggling an unknown uid would ADD it, so check first
-        body: dict[str, Any] = request.get_json(silent=True) or {}
         try:
-            uid = bytes.fromhex(str(body.get("uid", "")))
+            uid = bytes.fromhex(str(_body().get("uid", "")))
         except ValueError:
             return jsonify(error="bad card id"), 400
         with alarm.rfid.lock:
             if uid not in alarm.rfid.allowed_uids:
                 return jsonify(error="card not on the list"), 404
-            alarm.rfid.toggle_uid(uid)
+            try:
+                alarm.rfid.toggle_uid(uid)
+            except OSError as err:
+                return jsonify(error=f"couldn't save: {err}"), 500
         alarm.notifier.log(f"Card removed from dashboard ({uid.hex(' ').upper()})")
         return jsonify(ok=True)
 

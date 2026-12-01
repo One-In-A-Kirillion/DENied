@@ -12,6 +12,8 @@ Setup:
     pip install requests
     export NTFY_TOPIC="some-long-random-string"   # keep this secret!
     Install the ntfy app on your phone and subscribe to the same topic.
+    Without NTFY_TOPIC nothing is sent (alerts show as FAILED on the dashboard): the
+    placeholder topic is public, so anyone could read your photos.
 
 Optional environment variables:
     NTFY_SERVER   default "https://ntfy.sh" (set this if you self-host)
@@ -48,6 +50,11 @@ class Entry(TypedDict):
     kind: Literal["push", "info"]
 
 
+# http headers are one line, and bytes because requests can't send e.g. emoji as str
+def _header(text: str) -> bytes:
+    return " ".join(text.split()).encode("utf-8")
+
+
 class Notifier:
     def __init__(
         self,
@@ -56,8 +63,8 @@ class Notifier:
         token: str | None = None,
         dashboard_url: str | None = None,
     ) -> None:
-        self.topic = topic or os.environ.get("NTFY_TOPIC", DEFAULT_TOPIC)
-        self.server = (server or os.environ.get("NTFY_SERVER", DEFAULT_SERVER)).rstrip("/")
+        self.topic = topic or os.environ.get("NTFY_TOPIC") or DEFAULT_TOPIC
+        self.server = (server or os.environ.get("NTFY_SERVER") or DEFAULT_SERVER).rstrip("/")
         self.token = token or os.environ.get("NTFY_TOKEN")
         self.dashboard_url = dashboard_url or os.environ.get("DASHBOARD_URL")
 
@@ -72,7 +79,7 @@ class Notifier:
         self.last_image_time: float | None = None
 
         if self.topic == DEFAULT_TOPIC:
-            print("Notifier: using the placeholder topic. Set NTFY_TOPIC to a long random string.")
+            print("Notifier: NTFY_TOPIC is not set, so nothing will be sent. Set it to a long random string.")
 
     def send(self, message: str, image: bytes | None = None, title: str = "DENied Alarm", priority: str = "urgent") -> None:
         """Queue a notification and return immediately."""
@@ -109,7 +116,7 @@ class Notifier:
         with self._lock:
             return list(self.history)[-count:][::-1]
 
-    def _headers(self, title: str, priority: str) -> dict[str, str]:
+    def _headers(self, title: str, priority: str) -> dict[str, str | bytes]:
         headers = {
             "Title": title,
             "Priority": priority,       # min, low, default, high, urgent
@@ -119,38 +126,50 @@ class Notifier:
             headers["Authorization"] = f"Bearer {self.token}"
         if self.dashboard_url:
             headers["Click"] = self.dashboard_url
-        return headers
+        return {name: _header(value) for name, value in headers.items()}
 
     def _deliver(self, message: str, image: bytes | None, title: str, priority: str) -> None:
-        url = f"{self.server}/{self.topic}"
-        headers = self._headers(title, priority)
-
-        if image:
-            # ntfy attachment mode: the body is the file, the text goes in a header.
-            headers["Filename"] = time.strftime("intruder-%Y%m%d-%H%M%S.jpg")
-            headers["Message"] = message
-            request = lambda: requests.put(url, data=image, headers=headers, timeout=TIMEOUT)
-        else:
-            request = lambda: requests.post(url, data=message.encode("utf-8"),
-                                            headers=headers, timeout=TIMEOUT)
-
         ok = False
-        for attempt in range(1, RETRIES + 1):
-            try:
-                response = request()
-                response.raise_for_status()
-                ok = True
-                break
-            except requests.RequestException as err:
-                print(f"Notifier: attempt {attempt}/{RETRIES} failed ({err})")
-                if attempt < RETRIES:
-                    time.sleep(RETRY_DELAY)
+        photo_sent = False
+
+        if self.topic == DEFAULT_TOPIC:
+            print("Notifier: not sent, NTFY_TOPIC is not set")
+            message += " (not sent: NTFY_TOPIC is not set)"
+        else:
+            if image:
+                photo_sent = ok = self._attempt(message, image, title, priority)
+            if not ok:
+                # also when the photo was refused (too big, over quota): the words still matter
+                ok = self._attempt(message, None, title, priority)
 
         self._record({
             "time": time.time(),
             "title": title,
             "message": message,
             "ok": ok,
-            "had_image": image is not None,
+            "had_image": photo_sent,
             "kind": "push",
         })
+
+    # one notification, RETRIES tries. True if it got through
+    def _attempt(self, message: str, image: bytes | None, title: str, priority: str) -> bool:
+        url = f"{self.server}/{self.topic}"
+
+        for attempt in range(1, RETRIES + 1):
+            try:
+                headers = self._headers(title, priority)
+                if image:
+                    # ntfy attachment mode: the body is the file, the text goes in a header.
+                    headers["Filename"] = time.strftime("intruder-%Y%m%d-%H%M%S.jpg")
+                    headers["Message"] = _header(message)
+                    response = requests.put(url, data=image, headers=headers, timeout=TIMEOUT)
+                else:
+                    response = requests.post(url, data=message.encode("utf-8"),
+                                             headers=headers, timeout=TIMEOUT)
+                response.raise_for_status()
+                return True
+            except Exception as err: # anything: a dead thread would leave no record of the alert
+                print(f"Notifier: attempt {attempt}/{RETRIES} failed ({err})")
+                if attempt < RETRIES:
+                    time.sleep(RETRY_DELAY)
+        return False

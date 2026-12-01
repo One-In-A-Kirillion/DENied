@@ -14,7 +14,8 @@ callbacks get the uid (bytes). they run on the scan thread, so keep them quick.
     on_add / on_remove: manage mode, card added to / removed from the list
 
 scan loop: asks for a card every ~0.1s. a held card reads every time, so
-SCAN_COOLDOWN swallows repeats. take the card away to scan again.
+SCAN_COOLDOWN swallows repeats. take the card away to scan again. a failed read
+doesn't count as taking it away.
 
 manage mode: manage_next_card() opens a MANAGE_TIMEOUT s window. next card in it
 toggles on/off the list (unknown = add, known = remove). expires silently.
@@ -123,7 +124,12 @@ class RFID:
                     self._handle_card_read(uid)
             except Exception as err:
                 print(f"scan failed ({err}), retrying in 1s")
+                # we can't tell if the card left during the retry wait (longer than
+                # SCAN_COOLDOWN), so don't let it count as a second scan
+                held = time.monotonic() - self.last_seen < SCAN_COOLDOWN
                 self.stop_event.wait(1.0)
+                if held:
+                    self.last_seen = time.monotonic()
                 continue
             self.stop_event.wait(SCAN_INTERVAL)
 
@@ -166,9 +172,17 @@ class RFID:
 
     def _load_uids(self) -> set[bytes]:
         try:
-            return {bytes.fromhex(h) for h in json.loads(CARDS_FILE.read_text())}
-        except (FileNotFoundError, ValueError, TypeError):
-            # no file or bad file, so we just start empty
+            uids = {bytes.fromhex(h) for h in json.loads(CARDS_FILE.read_text())}
+            return uids - {b""}
+        except FileNotFoundError:
+            return set() # first run
+        except (OSError, ValueError, TypeError) as err:
+            # start empty, but keep the old file: the next save would overwrite it
+            print(f"RFID: can't use {CARDS_FILE.name} ({err}), starting with no cards")
+            try:
+                CARDS_FILE.replace(CARDS_FILE.with_suffix(".json.bad"))
+            except OSError:
+                pass
             return set()
 
     def _save_uids(self) -> None:
@@ -177,7 +191,7 @@ class RFID:
         tmp.write_text(json.dumps(sorted(u.hex() for u in self.allowed_uids), indent=2))
         tmp.replace(CARDS_FILE)
 
-    # True if the card got added, False if it got removed
+    # True if the card got added, False if it got removed. OSError if it couldn't be saved
     def toggle_uid(self, uid: bytes) -> bool:
         with self.lock:
             if uid in self.allowed_uids:
@@ -186,5 +200,10 @@ class RFID:
             else:
                 self.allowed_uids.add(uid)
                 added = True
-            self._save_uids()
+            try:
+                self._save_uids()
+            except OSError:
+                # undo, so what we accept always matches what's saved
+                self.allowed_uids ^= {uid}
+                raise
             return added

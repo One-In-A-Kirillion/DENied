@@ -231,9 +231,18 @@ class MFRC522:
         try:
             self.irq_event.clear()
             self._begin_transceive(data, last_bits)
-            if self.irq_event.wait(0.03):
-                return self._read_response()
-            return TransceiveStatus.TIMEOUT, [], 0
+            # the irq only saves time, the register has the final say: the edge can get
+            # missed, or be a late one from the last command (PENDING, so keep waiting)
+            deadline = time.monotonic() + 0.03
+            while True:
+                remaining = deadline - time.monotonic()
+                self.irq_event.wait(max(0.0, remaining))
+                self.irq_event.clear()
+                status, reply, reply_bits = self._read_response()
+                if status is not TransceiveStatus.PENDING:
+                    return status, reply, reply_bits
+                if remaining <= 0:
+                    return TransceiveStatus.TIMEOUT, [], 0
         finally:
             self._end_transceive()
 

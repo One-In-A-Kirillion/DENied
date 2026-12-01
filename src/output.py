@@ -1,10 +1,10 @@
 from pathlib import Path
-from subprocess import Popen
+from subprocess import DEVNULL, Popen, TimeoutExpired
 from gpiozero import LED, Buzzer
 
 # ? should it be multiple leds, an rgb led, or as it is now?
 
-AUDIO_FILE = Path(__file__).parent / "media" / "intruder.mp3"
+AUDIO_FILE = Path(__file__).resolve().parent.parent / "media" / "intruder.mp3"
 
 ALERT_LED_PIN = 5
 BUZZER_PIN = 17
@@ -21,6 +21,8 @@ class AlertOutput:
 
         if SPEAKER_SET:
             self.process = None
+            if not AUDIO_FILE.is_file(): # mpg123 would fail without a sound (literally)
+                print(f"Alert: no siren, {AUDIO_FILE} is missing")
         else:
             self.buzzer = Buzzer(BUZZER_PIN)
 
@@ -28,7 +30,11 @@ class AlertOutput:
         self.led.blink()
         if SPEAKER_SET:
             if self.process is None or self.process.poll() is not None:
-                self.process = Popen(['mpg123', '-q', str(AUDIO_FILE)])
+                try:
+                    self.process = Popen(['mpg123', '-q', str(AUDIO_FILE)], stdin=DEVNULL)
+                except OSError as err:
+                    # usually mpg123 not installed. no siren is bad, a dead alarm is worse
+                    print(f"Alert: siren failed ({err})")
         else:
             self.buzzer.beep()
 
@@ -39,7 +45,11 @@ class AlertOutput:
             # let's us do these shenanigans to close the audio file
             if self.process is not None:
                 self.process.terminate()
-                self.process.wait()
+                try:
+                    self.process.wait(timeout=2)
+                except TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
                 self.process = None
         else:
             self.buzzer.off()

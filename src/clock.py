@@ -45,7 +45,7 @@ def _clean(windows: Any) -> list[Window]:
             days = sorted({int(d) for d in w["days"]})
             start = datetime.strptime(w["start"], "%H:%M").strftime("%H:%M")
             end = datetime.strptime(w["end"], "%H:%M").strftime("%H:%M")
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise ValueError("each window needs days, a start time and an end time")
         if not days or days[0] < 0 or days[-1] > 6:
             raise ValueError("each window needs at least one day")
@@ -72,14 +72,13 @@ class Clock:
     def set_schedule(self, windows: Any) -> None:
         clean = _clean(windows)  # raises ValueError if invalid
         with self._lock:
-            self._schedule = clean
-        try:
+            # file first (OSError if it can't be saved), so we never run an unsaved schedule.
             # temp file + swap, so a crash can't leave half a file
             tmp = self._path.with_suffix(".tmp")
             tmp.write_text(json.dumps(clean, indent=2))
             tmp.replace(self._path)
-        finally:
-            self._wake.set() # next change time may have moved
+            self._schedule = clean
+        self._wake.set() # next change time may have moved
 
     def _load(self) -> list[Window]:
         try:

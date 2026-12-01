@@ -5,8 +5,8 @@
     cd src
     python3 test_dashboard.py      # then open http://127.0.0.1:5055, ctrl+c to quit
 
-the fake alarm flips armed/disarmed on the page button, schedule or a card scan,
-and logs each change.
+the fake alarm flips armed/disarmed on the page button or schedule, and logs each
+change. nothing is sent to your phone.
 """
 
 import threading
@@ -74,22 +74,26 @@ def main() -> None:
     def fake_state_machine() -> None:
         while True:
             event = alarm.events.get()
+            before = alarm.state
             if event in (Event.SCHEDULED_ARM, Event.DASHBOARD_ARM):
                 alarm.state = State.ARMED
             elif event in (Event.SCHEDULED_DISARM, Event.DASHBOARD_DISARM):
                 alarm.state = State.DISARMED
-            if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM):
-                alarm.notifier.log(f"{alarm.state.name.lower()} from schedule")
+            if alarm.state != before:
+                source = "schedule" if event in (Event.SCHEDULED_ARM, Event.SCHEDULED_DISARM) else "dashboard"
+                alarm.notifier.log(f"{alarm.state.name.capitalize()} from {source}")
 
     threading.Thread(target=fake_state_machine, daemon=True).start()
 
-    # If detection.jpg exists (from `python3 test_camera.py`), send a demo alert with it
-    # so the notification list and photo panel have something to show.
+    # something for the notification list, and the photo panel if detection.jpg exists
+    # (from `python3 test_camera.py`). log() and not send(), so it stays off the phone
     try:
         with open("detection.jpg", "rb") as f:
-            alarm.notifier.send("Demo alert", f.read())
+            alarm.notifier.last_image = f.read()
+        alarm.notifier.last_image_time = time.time()
+        alarm.notifier.log("Demo alert")
     except FileNotFoundError:
-        alarm.notifier.send("Demo alert (no photo)")
+        alarm.notifier.log("Demo alert (no photo)")
 
     start_dashboard(alarm)
     threading.Event().wait()  # keep running until Ctrl+C

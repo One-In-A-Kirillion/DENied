@@ -11,9 +11,17 @@ if [ "$1" = "--fresh" ]; then
     rm -rf .venv
 fi
 
-# the code needs python 3.10+ (match statements, "X | None" types)
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
-    echo "setup.sh: python 3.10 or newer is needed, but python3 is $(python3 --version 2>&1)" >&2
+# the code needs python 3.10+ (match statements, "X | None" types), and onnxruntime has no
+# build for 3.15 yet. use python3 if it fits, otherwise any other version that's installed
+PYTHON=""
+for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+    if "$candidate" -c 'import sys; sys.exit(not (3, 10) <= sys.version_info[:2] <= (3, 14))' 2>/dev/null; then
+        PYTHON=$candidate
+        break
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    echo "setup.sh: python 3.10 to 3.14 is needed, but python3 is $(python3 --version 2>&1)" >&2
     exit 1
 fi
 
@@ -22,10 +30,10 @@ if [ ! -x .venv/bin/python ]; then
     # on the pi, lgpio and picamera2 come from apt (python3-lgpio, python3-picamera2), so the
     # venv has to see system packages. elsewhere a normal venv is cleaner
     VENV_FLAGS=""
-    if python3 -c 'import lgpio' 2>/dev/null || python3 -c 'import picamera2' 2>/dev/null; then
+    if "$PYTHON" -c 'import lgpio' 2>/dev/null || "$PYTHON" -c 'import picamera2' 2>/dev/null; then
         VENV_FLAGS="--system-site-packages"
     fi
-    if ! python3 -m venv $VENV_FLAGS .venv; then
+    if ! "$PYTHON" -m venv $VENV_FLAGS .venv; then
         echo "setup.sh: couldn't make .venv. on the pi run: sudo apt install python3-venv python3-dev build-essential python3-lgpio python3-picamera2" >&2
         rm -rf .venv
         exit 1

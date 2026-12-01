@@ -14,6 +14,8 @@ from pathlib import Path
 
 from camera import Camera, CHECK_DURATION
 
+WEBCAM_OPEN_TIME = 4 # same slack as alarm.py's TIME_FOR_VERIFY
+
 
 def main() -> None:
     done = threading.Event()
@@ -30,7 +32,7 @@ def main() -> None:
     try:
         print("Checking...", flush=True)
         camera.activate()
-        if not done.wait(CHECK_DURATION + 2):
+        if not done.wait(CHECK_DURATION + WEBCAM_OPEN_TIME):
             print("No result")
     finally:
         camera.deactivate()

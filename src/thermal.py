@@ -4,7 +4,7 @@
 #
 # HOW alarm.py USES THIS FILE
 #       self.thermal = Thermal(on_trip=<function to call>)
-#       self.thermal.activate()      # alarm became ARMED: start watching
+#       self.thermal.activate(fresh) # alarm became ARMED: start watching
 #       self.thermal.deactivate()    # alarm left ARMED: stop watching
 #
 #   activate() returns immediately; the watching happens in a background
@@ -27,6 +27,9 @@
 #               thing that does not move (sunlight warming a wall) does not.
 #   While armed it re-looks at the room every few minutes so the limit follows
 #   the room as it warms and cools through the day.
+#   If the room is NOT quiet during a re-look (or when the alarm re-arms after an
+#   alert or false alarm), the last good limit is kept, so an intruder who keeps
+#   moving can't stop it from watching.
 #
 # WIRING THIS FILE EXPECTS (Raspberry Pi 4)
 #   Sensor Vin -> pin 1 (3V3), GND -> pin 6, SDA -> pin 3, SCL -> pin 5
@@ -153,25 +156,40 @@ class Thermal:
         self.bus = SMBus(bus)
         self.addr = addr
         self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
+        self._stop = threading.Event()   # each activation gets its own
+        self._limit: float | None = None # last good "too hot" limit (None = no quiet look yet)
 
-        self.bus.write_byte_data(addr, REG_POWER, 0x00)  # normal power mode (awake, measuring)
-        time.sleep(0.05)
-        # Factory reset: also switches the interrupt off and clears old flags.
-        self.bus.write_byte_data(addr, REG_RESET, 0x3F)
-        time.sleep(0.05)
-        self.bus.write_byte_data(addr, REG_FRAME_RATE, 0x00)  # 0x00 = 10 pictures per second
-        time.sleep(0.1)
+        try:
+            self.bus.write_byte_data(addr, REG_POWER, 0x00)  # normal power mode (awake, measuring)
+            time.sleep(0.05)
+            # Factory reset: also switches the interrupt off and clears old flags.
+            self.bus.write_byte_data(addr, REG_RESET, 0x3F)
+            time.sleep(0.05)
+            self.bus.write_byte_data(addr, REG_FRAME_RATE, 0x00)  # 0x00 = 10 pictures per second
+            time.sleep(0.1)
+        except Exception:
+            self.bus.close()
+            raise
 
     # -------------------------------------------------------------------------
     # THE INTERFACE alarm.py CALLS
     # -------------------------------------------------------------------------
-    def activate(self) -> None:
-        """Starts watching in the background and returns immediately."""
-        if self._thread is not None and self._thread.is_alive():
+    def activate(self, fresh: bool = True) -> None:
+        """
+        Starts watching in the background and returns immediately.
+        fresh -- True: just armed, so wait for a quiet room first (whoever armed it may
+                 still be leaving). False: re-armed, if it isn't quiet use the last limit.
+        """
+        previous = self._thread
+        if previous is not None and previous.is_alive() and not self._stop.is_set():
             return                       # already watching
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        if fresh:
+            self._limit = None
+        self._read_failing = False
+        self._not_quiet_since = None
+        self._not_quiet_warned = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop, previous), daemon=True)
         self._thread.start()
 
     def deactivate(self) -> None:
@@ -196,47 +214,65 @@ class Thermal:
     # -------------------------------------------------------------------------
     # THE BACKGROUND WATCHING
     # -------------------------------------------------------------------------
-    def _run(self) -> None:
-        """Watches until it trips (calls on_trip once, then ends) or deactivate() is called."""
-        while not self._stop.is_set():
+    def _run(self, stop: threading.Event, previous: threading.Thread | None) -> None:
+        """
+        Watches until it trips (calls on_trip once, then ends) or deactivate() is called.
+        previous -- the last activation's thread, which may still be stuck in a sensor
+                    read. Only one thread may use the sensor, so it goes first.
+        """
+        reported = False
+        while previous is not None and previous.is_alive() and not stop.is_set():
+            previous.join(timeout=1.0)
+            if previous.is_alive() and not reported and not stop.is_set():
+                reported = True
+                self._report("Thermal sensor is stuck. The alarm is blind until it responds.")
+
+        while not stop.is_set():
             try:
-                tripped = self._watch()
+                tripped = self._watch(stop)
+                if stop.is_set():
+                    return
                 self._read_failing = False   # a full pass worked
                 if tripped:
                     self.on_trip()
                     return
-            except OSError as err:
-                # A momentary I2C glitch (for example a loose jumper wire):
+            except Exception as err:
+                if stop.is_set():
+                    return
+                # Usually a momentary I2C glitch (for example a loose jumper wire), but
+                # whatever it is, dying here would leave the alarm armed and blind:
                 # report it, wait a second and start watching again.
                 print("Thermal: sensor read failed ({}). Retrying in 1 s.".format(err))
                 if not self._read_failing:
                     self._read_failing = True
                     self._report("Thermal sensor can't be read ({}). Retrying, but the alarm is blind until it works.".format(err))
-                self._stop.wait(1.0)
+                stop.wait(1.0)
 
-    def _watch(self) -> bool:
+    def _watch(self, stop: threading.Event) -> bool:
         """
         One pass of: look at the quiet room, arm the sensor, wait, confirm.
         Returns True if movement was confirmed (a real trip). Returns False if
         nothing happened, it was a false alarm, or it was told to stop; the
         caller then simply starts a fresh pass.
         """
-        hottest = self._quiet_room_hottest_pixel()
-        if hottest is None:              # told to stop, or something was moving
-            if not self._stop.is_set():
-                self._note_not_quiet()
+        hottest = self._quiet_room_hottest_pixel(stop)
+        if stop.is_set():
+            return False
+        if hottest is not None:
+            self._limit = TRIGGER_TEMP_C if TRIGGER_TEMP_C is not None else hottest + TRIGGER_MARGIN_C
+        elif self._limit is None:        # something was moving, and no earlier limit to use
+            self._note_not_quiet()
             return False
         self._not_quiet_since = None
         self._not_quiet_warned = False
-        limit = TRIGGER_TEMP_C if TRIGGER_TEMP_C is not None else hottest + TRIGGER_MARGIN_C
 
-        self.set_interrupt_levels(limit)
+        self.set_interrupt_levels(self._limit)
         self.clear_interrupt()
         self.enable_interrupt()
-        if not self._wait_for_flag(RECALIBRATE_EVERY_S):
+        if not self._wait_for_flag(stop, RECALIBRATE_EVERY_S):
             return False                 # nothing happened (or told to stop)
 
-        return self._movement_within(CONFIRM_WINDOW_S)
+        return self._movement_within(stop, CONFIRM_WINDOW_S)
 
     def _note_not_quiet(self) -> None:
         """
@@ -260,7 +296,7 @@ class Thermal:
             except Exception as err:
                 print("Thermal: on_error failed ({})".format(err))
 
-    def _quiet_room_hottest_pixel(self) -> float | None:
+    def _quiet_room_hottest_pixel(self, stop: threading.Event) -> float | None:
         """
         Looks at the room for BASELINE_FRAMES pictures and returns the hottest
         pixel seen. Returns None if told to stop, or if something moved while
@@ -269,40 +305,40 @@ class Thermal:
         hottest = -1000.0
         previous = None
         for _ in range(BASELINE_FRAMES):
-            if self._stop.is_set():
+            if stop.is_set():
                 return None
             pixels = self.read_pixels()
             hottest = max(hottest, max(pixels))
             if previous is not None and self._moved(previous, pixels):
                 return None
             previous = pixels
-            self._stop.wait(FRAME_PERIOD_S)
+            stop.wait(FRAME_PERIOD_S)
         return hottest
 
-    def _wait_for_flag(self, timeout_s: float) -> bool:
+    def _wait_for_flag(self, stop: threading.Event, timeout_s: float) -> bool:
         """
         Checks the sensor's interrupt flag once per picture until it goes up
         (returns True) or timeout_s passes / deactivate() is called (False).
         """
         deadline = time.monotonic() + timeout_s
-        while not self._stop.is_set():
+        while not stop.is_set():
             if self.interrupt_flag():
                 return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            self._stop.wait(min(FRAME_PERIOD_S, remaining))
+            stop.wait(min(FRAME_PERIOD_S, remaining))
         return False
 
-    def _movement_within(self, seconds: float) -> bool:
+    def _movement_within(self, stop: threading.Event, seconds: float) -> bool:
         """True if movement is seen in the next `seconds` seconds of pictures."""
         history: deque[list[float]] = deque(maxlen=COMPARE_FRAMES_BACK + 1)   # the most recent pictures
         deadline = time.monotonic() + seconds
-        while not self._stop.is_set() and time.monotonic() < deadline:
+        while not stop.is_set() and time.monotonic() < deadline:
             history.append(self.read_pixels())
             if len(history) == history.maxlen and self._moved(history[0], history[-1]):
                 return True
-            self._stop.wait(FRAME_PERIOD_S)
+            stop.wait(FRAME_PERIOD_S)
         return False
 
     @staticmethod

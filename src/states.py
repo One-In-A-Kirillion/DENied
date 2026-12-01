@@ -23,6 +23,7 @@ class Event(Enum):
     TRIP = auto()
     CONFIRM = auto()
     CLEAR = auto()
+    CAMERA_ERROR = auto() # camera check couldn't be done
     TIMEOUT = auto()
 
     # hypothetical, for if we make rfid devices modifiable
