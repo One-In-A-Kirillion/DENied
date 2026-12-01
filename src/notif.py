@@ -63,8 +63,9 @@ class Notifier:
         token: str | None = None,
         dashboard_url: str | None = None,
     ) -> None:
-        self.topic = topic or os.environ.get("NTFY_TOPIC") or DEFAULT_TOPIC
-        self.server = (server or os.environ.get("NTFY_SERVER") or DEFAULT_SERVER).rstrip("/")
+        # strip: a stray space (NTFY_TOPIC= abc in /etc/environment) would be a 404
+        self.topic = (topic or os.environ.get("NTFY_TOPIC") or "").strip() or DEFAULT_TOPIC
+        self.server = (server or os.environ.get("NTFY_SERVER") or DEFAULT_SERVER).strip().rstrip("/")
         self.token = token or os.environ.get("NTFY_TOKEN")
         self.dashboard_url = dashboard_url or os.environ.get("DASHBOARD_URL")
 

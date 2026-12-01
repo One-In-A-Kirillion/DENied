@@ -479,6 +479,12 @@ class NotifTests(unittest.TestCase):
         requests.put.assert_not_called()
         requests.post.assert_not_called()
 
+    def test_spaces_around_the_topic_are_ignored(self) -> None:
+        with patch.dict(os.environ, {"NTFY_TOPIC": " abc "}):
+            self.assertEqual(notif.Notifier().topic, "abc")
+        with patch.dict(os.environ, {"NTFY_TOPIC": "  "}):
+            self.assertEqual(notif.Notifier().topic, notif.DEFAULT_TOPIC)
+
     def test_any_text_fits_in_the_headers(self) -> None:
         entry, requests = self.deliver(notif.Notifier(topic="x"), "café ☃\nline 2")
         self.assertTrue(entry["ok"])
