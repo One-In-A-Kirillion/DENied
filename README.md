@@ -46,7 +46,7 @@ the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATI
 | buzzer (only if `SPEAKER_SET = False` in `output.py`) | GPIO17 |
 | green led (card ok) | GPIO13 |
 | red led (card rejected) | GPIO14 |
-| webcam | usb, camera index 0 |
+| camera | pi camera module on the ribbon connector (picamera2), or a usb webcam if there is no pi camera. index 0 |
 | speaker | plays `media/intruder.mp3` with `mpg123` |
 
 - the RC522 is 3.3V only. don't give it 5V
@@ -76,15 +76,20 @@ on the pi, first:
 
 ```
 sudo raspi-config                                    # turn on spi and i2c
-sudo apt install mpg123 python3-venv python3-dev build-essential python3-lgpio
+sudo apt install mpg123 python3-venv python3-dev build-essential python3-lgpio python3-picamera2
 ```
 
 `spidev` and `RPi.GPIO` are built from source on the pi, which is why it needs the compiler packages above. they're
 skipped on other machines.
 
 on the pi 4 (trixie) gpio goes through `lgpio` (from apt, `python3-lgpio`), because `RPi.GPIO`'s edge detection
-fails there. `setup.sh` gives the venv access to system packages when `lgpio` is installed, and `run.sh` sets
+fails there. `setup.sh` gives the venv access to system packages when `lgpio` or `picamera2` is installed, and `run.sh` sets
 `GPIOZERO_PIN_FACTORY=lgpio` automatically. the camera uses 4 cpu threads (set in `camera.py` as `THREADS`).
+
+the pi camera goes through `picamera2` (apt only, `python3-picamera2`), because OpenCV's `VideoCapture` can't read
+it on current pi os. `picam.py` hides the difference: it uses the pi camera if libcamera sees one, otherwise a
+normal webcam, and both hand `camera.py` the same BGR frames. if `.venv` was made before you installed
+`python3-picamera2`, rebuild it with `./setup.sh --fresh` so it can see it.
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
 to a long random topic, and set it before running:
@@ -142,6 +147,7 @@ if you ever get locked out, just edit or delete `src/cards.json` and restart.
 | `src/mfrc522.py` | low level rc522 driver (spi registers, reading a card's uid) |
 | `src/thermal.py` | amg8833 thermal sensor, reports a trip when something warm moves |
 | `src/camera.py` | yolo person detection (onnxruntime), reports confirm/clear |
+| `src/picam.py` | opens the pi camera (picamera2) or a webcam (opencv), same interface for both |
 | `src/clock.py` | weekly arming schedule (saved in `schedule.json`). sleeps until the next window start/end and gets woken when the schedule is edited |
 | `src/output.py` | siren/alert led, and the green/red scan leds |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |

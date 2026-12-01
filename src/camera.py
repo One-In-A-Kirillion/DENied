@@ -1,16 +1,16 @@
-"""Person detection for the alarm, using a webcam and the YOLO11n detect model (ONNX Runtime).
+"""Person detection for the alarm, using the pi camera (or a webcam, see picam.py) and the YOLO11n detect model (ONNX Runtime).
 
     camera = Camera(on_confirm=..., on_clear=..., on_error=...)
     camera.activate()     # returns immediately; checks in a background thread
-    camera.deactivate()   # stops checking and releases the webcam
+    camera.deactivate()   # stops checking and releases the camera
     camera.last_image()   # JPEG bytes of the confirmed person, or None
 
 Each activation calls at most one of on_confirm() or on_clear().
 
-If a check can't be done (webcam won't open, too few frames, crash) it never
+If a check can't be done (camera won't open, too few frames, crash) it never
 confirms. It prints the problem and calls on_error(message). No alert.
 
-To try it on its own (needs the webcam): python3 test_camera.py
+To try it on its own (needs a camera): python3 test_camera.py
 """
 
 import os
@@ -24,6 +24,8 @@ import numpy as np
 import onnxruntime as ort
 from cv2.typing import MatLike
 
+from picam import Capture, open_capture
+
 # (x1, y1, x2, y2, score) of one person, in the coordinates of the frame we passed in
 Detection = tuple[float, float, float, float, float]
 
@@ -36,7 +38,7 @@ IOU_THRESHOLD = 0.45     # boxes overlapping more than this count as the same pe
 # the pi 4 has 4 cores, so 4 is the max worth using on the pi.
 THREADS = max(1, min(4, os.cpu_count() or 1))
 FRAMES_TO_CONFIRM = 2    # frames in a row with a person before confirming
-CHECK_DURATION = 8.0     # seconds of looking, after the webcam opens (alarm.py builds TIME_FOR_VERIFY from it)
+CHECK_DURATION = 8.0     # seconds of looking, after the camera opens (alarm.py builds TIME_FOR_VERIFY from it)
 IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
 
 
@@ -80,13 +82,17 @@ class Camera:
         # The first prediction is slow, so do it now instead of during an intrusion.
         self._detect(np.zeros((480, 640, 3), dtype=np.uint8))
 
-        # Open the webcam once now: this fails early if it is missing, and lets
+        # Open the camera once now: this fails early if it is missing, and lets
         # macOS ask for camera permission from the main thread.
-        capture = cv2.VideoCapture(index)
+        # (the pi camera if there is one, otherwise the webcam, see picam.py)
+        try:
+            capture = open_capture(index)
+        except Exception as err:
+            raise RuntimeError(f"Camera: could not open camera {index} ({err})") from err
         opened = capture.isOpened()
         capture.release()
         if not opened:
-            raise RuntimeError(f"Camera: could not open webcam {index}")
+            raise RuntimeError(f"Camera: could not open camera {index}")
 
     def activate(self) -> None:
         """Start one check in the background."""
@@ -154,11 +160,11 @@ class Camera:
         return detections
 
     def _run(self, stop: threading.Event) -> None:
-        capture: cv2.VideoCapture | None = None
+        capture: Capture | None = None
         try:
-            capture = cv2.VideoCapture(self.index)
+            capture = open_capture(self.index)
             if not capture.isOpened():
-                self._fail(stop, f"could not open webcam {self.index}")
+                self._fail(stop, f"could not open camera {self.index}")
                 return
 
             deadline = time.monotonic() + CHECK_DURATION
@@ -193,7 +199,7 @@ class Camera:
             if frames_checked >= FRAMES_TO_CONFIRM and not saw_person:
                 self._report(stop, self.on_clear)
             elif frames_checked < FRAMES_TO_CONFIRM:
-                # webcam not delivering or model too slow
+                # camera not delivering or model too slow
                 self._fail(stop, f"only got {frames_checked} frame(s) in {CHECK_DURATION:.0f}s, "
                                  "so nobody could be verified")
         except Exception as err:
