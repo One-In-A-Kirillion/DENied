@@ -18,7 +18,7 @@ DEVICE = 0
 SPI_SPEED = 1_000_000
 
 RESET_PIN = 25
-IRQ_PIN = 24
+IRQ_PIN = 22
 
 
 # TODO: replace cooldown system with proper HALT commands
