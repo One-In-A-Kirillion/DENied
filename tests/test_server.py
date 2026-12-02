@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "server"))
 
+import elevate
+import elevations
 import link
 import store
 import sync
@@ -253,6 +255,345 @@ class WebTests(TempDir):
     def test_real_page_files_exist(self) -> None:
         for name in ("index.html", "style.css", "app.js"):
             self.assertTrue((ROOT / "server" / "page" / name).is_file())
+
+
+# ---------------------------------------------------------------- elevations (the server's checks)
+
+INFO = {"trigger": "thermal", "triggered": 1000.0, "pre": 3.0, "local": False}
+
+
+class FakeChecker:
+    """stands in for inference.ClipChecker. check() waits for `go` (if set) and gives `intruder`."""
+
+    def __init__(self, intruder: bool = True, delay: float = 0.0) -> None:
+        self.intruder = intruder
+        self.delay = delay
+        self.go: threading.Event | None = None
+        self.fail = False
+        self.checked: list[Path] = []
+
+    def check(self, clip: Path, pre: float) -> tuple[Any, bytes | None]:
+        if self.go is not None:
+            self.go.wait(5)
+        time.sleep(self.delay)
+        if self.fail:
+            raise OSError("no frames in the clip")
+        self.checked.append(clip)
+        return {"intruder": self.intruder, "description": "test", "model": "fake", "device": "test",
+                "frames": 8, "person_frames": 8 if self.intruder else 0, "best": 0.9, "seconds": 0.0}, b"jpg"
+
+
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    def send(self, message: str, image: bytes | None = None, title: str = "", priority: str = "urgent") -> None:
+        self.sent.append((message, priority))
+
+
+class ElevationTests(TempDir):
+    def make(self, checker: FakeChecker | None = None) -> tuple[elevations.Elevations, FakeChecker, FakeNotifier]:
+        checker = checker or FakeChecker()
+        notifier = FakeNotifier()
+        jobs = elevations.Elevations(self.dir / "clips", checker, notifier)
+        jobs.start()
+        return jobs, checker, notifier
+
+    def done(self, jobs: elevations.Elevations, job_id: str) -> Any:
+        self.assertTrue(wait_for(lambda: (jobs.view(job_id) or {}).get("status") in ("done", "failed")))
+        return jobs.view(job_id)
+
+    def test_intruder_is_notified_once_by_the_server(self) -> None:
+        jobs, _, notifier = self.make()
+        job = self.done(jobs, jobs.add(b"clip", INFO)["id"])
+        self.assertEqual(job["claim"], "server")
+        self.assertEqual(len(notifier.sent), 1)
+        self.assertEqual(notifier.sent[0][1], "urgent")
+        granted, after = jobs.claim_fallback(job["id"])   # the alarm, too late
+        self.assertFalse(granted)
+        self.assertTrue(after["verdict"]["intruder"])      # so it acts on our verdict
+        self.assertTrue(jobs.photo_path(job["id"]).is_file())
+
+    def test_nobody_there_means_no_notification(self) -> None:
+        jobs, _, notifier = self.make(FakeChecker(intruder=False))
+        job = self.done(jobs, jobs.add(b"clip", INFO)["id"])
+        self.assertIsNone(job["claim"])
+        self.assertEqual(notifier.sent, [])
+        granted, after = jobs.claim_fallback(job["id"])
+        self.assertFalse(granted)                           # there's a verdict: act on that
+        self.assertFalse(after["verdict"]["intruder"])
+
+    def test_alarm_gave_up_first(self) -> None:
+        checker = FakeChecker()
+        checker.go = threading.Event()
+        jobs, _, notifier = self.make(checker)
+        job_id = jobs.add(b"clip", INFO)["id"]
+        self.assertEqual(jobs.claim_fallback(job_id), (True, jobs.view(job_id)))
+        self.assertTrue(jobs.claim_fallback(job_id)[0])     # asking again is fine
+        checker.go.set()
+        job = self.done(jobs, job_id)
+        self.assertTrue(job["late"])
+        self.assertEqual(notifier.sent, [])                  # the alarm already notified
+
+    def test_verdict_and_claim_at_the_same_moment(self) -> None:
+        # whoever gets the lock first wins, the other one doesn't notify. many times over
+        for _ in range(50):
+            checker = FakeChecker()
+            checker.go = threading.Event()
+            jobs, _, notifier = self.make(checker)
+            job_id = jobs.add(b"clip", INFO)["id"]
+            answers: list[bool] = []
+            claimer = threading.Thread(target=lambda: answers.append(jobs.claim_fallback(job_id)[0]))
+            checker.go.set()
+            claimer.start()
+            claimer.join()
+            self.done(jobs, job_id)
+            server_notified = len(notifier.sent) == 1
+            alarm_notifies = answers == [True]
+            self.assertNotEqual(server_notified, alarm_notifies, "exactly one of them")
+
+    def test_cancelled_is_never_notified(self) -> None:
+        checker = FakeChecker()
+        checker.go = threading.Event()
+        jobs, _, notifier = self.make(checker)
+        first = jobs.add(b"clip", INFO)["id"]     # being checked
+        second = jobs.add(b"clip", INFO)["id"]    # waiting its turn
+        self.assertTrue(wait_for(lambda: jobs.view(first)["status"] == "checking"))   # type: ignore[index]
+        jobs.cancel(first)
+        jobs.cancel(second)
+        checker.go.set()
+        self.done(jobs, first)
+        time.sleep(0.1)
+        self.assertEqual(notifier.sent, [])
+        self.assertEqual(jobs.view(second)["status"], "cancelled")   # never checked at all
+        self.assertEqual(len(checker.checked), 1)
+        self.assertFalse(jobs.claim_fallback(first)[0])
+
+    def test_failed_check_lets_the_alarm_notify(self) -> None:
+        checker = FakeChecker()
+        checker.fail = True
+        jobs, _, notifier = self.make(checker)
+        job = self.done(jobs, jobs.add(b"clip", INFO)["id"])
+        self.assertEqual(job["status"], "failed")
+        self.assertTrue(jobs.claim_fallback(job["id"])[0])
+        self.assertTrue(jobs.claim_fallback("never-heard-of-it")[0])
+        self.assertEqual(notifier.sent, [])
+
+    def test_alarm_reports_it_notified(self) -> None:
+        checker = FakeChecker()
+        checker.go = threading.Event()
+        jobs, _, notifier = self.make(checker)
+        job_id = jobs.add(b"clip", INFO)["id"]
+        jobs.system_notified([job_id])   # it couldn't reach us to ask, and told us later
+        checker.go.set()
+        self.done(jobs, job_id)
+        self.assertEqual(notifier.sent, [])
+
+    def test_kept_across_restarts(self) -> None:
+        checker = FakeChecker()
+        checker.go = threading.Event()
+        jobs, _, _ = self.make(checker)
+        done_id = jobs.add(b"clip", INFO)["id"]
+        checker.go.set()
+        self.done(jobs, done_id)
+        checker.go.clear()
+        stuck_id = jobs.add(b"clip", INFO)["id"]
+        time.sleep(0.1)
+        again = elevations.Elevations(self.dir / "clips", FakeChecker(), FakeNotifier())
+        self.assertEqual(again.view(done_id)["status"], "done")
+        self.assertEqual(again.view(stuck_id)["status"], "failed")   # it was mid-check when we "restarted"
+        checker.go.set()
+        self.done(jobs, stuck_id)   # let the first one finish before the folder goes
+
+    def test_old_jobs_and_files_go(self) -> None:
+        with patch.object(elevations, "KEEP", 3):
+            jobs, _, _ = self.make(FakeChecker(intruder=False))
+            ids = [jobs.add(b"clip", INFO)["id"] for _ in range(5)]
+            self.done(jobs, ids[-1])
+        self.assertIsNone(jobs.view(ids[0]))
+        self.assertFalse(jobs.clip_path(ids[0]).exists())
+        self.assertTrue(jobs.clip_path(ids[-1]).exists())
+
+    def test_info_header(self) -> None:
+        self.assertEqual(elevations.check_info({"trigger": "camera", "time": 5, "pre": 2.5, "local": 1}),
+                         {"trigger": "camera", "triggered": 5.0, "pre": 2.5, "local": True})
+        for bad in ([], {"trigger": "nope"}, {"trigger": "thermal", "pre": "x"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                elevations.check_info(bad)
+
+
+class ElevationRouteTests(TempDir):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store = store.Store(self.file)
+        self.checker = FakeChecker()
+        self.notifier = FakeNotifier()
+        self.jobs = elevations.Elevations(self.dir / "clips", self.checker, self.notifier)
+        self.jobs.start()
+        page = ROOT / "server" / "page"
+        self.control = web.create_app(self.store, MagicMock(), page, control=True, elevations=self.jobs).test_client()
+        self.public = web.create_app(self.store, MagicMock(), page, control=False, elevations=self.jobs).test_client()
+
+    def upload(self, client: Any, body: bytes = b"mp4", info: Any = None, kind: str = "video/mp4") -> Any:
+        header = json.dumps(info if info is not None else {"trigger": "thermal", "time": time.time(), "pre": 3})
+        return client.post("/api/v1/elevations", data=body, content_type=kind, headers={"X-Elevation": header})
+
+    def test_upload_check_and_files(self) -> None:
+        response = self.upload(self.control)
+        self.assertEqual(response.status_code, 202)
+        job_id = response.get_json()["id"]
+        self.assertTrue(wait_for(lambda: self.control.get(f"/api/v1/elevations/{job_id}").get_json()["verdict"]))
+        with self.control.get(f"/api/v1/elevations/{job_id}/photo.jpg") as r:
+            self.assertEqual(r.data, b"jpg")
+        with self.control.get(f"/api/v1/elevations/{job_id}/clip.mp4") as r:
+            self.assertEqual(r.data, b"mp4")
+        self.assertEqual(self.control.get("/api/v1/elevations/nope/clip.mp4").status_code, 404)
+        self.assertEqual(self.control.get(f"/api/v1/elevations/{job_id}/../server.json").status_code, 404)
+        view = self.control.get("/api/v1/state").get_json()
+        self.assertEqual(view["elevations"][0]["verdict"]["description"], "test")
+
+    def test_bad_uploads(self) -> None:
+        self.assertEqual(self.upload(self.control, kind="application/octet-stream").status_code, 415)
+        self.assertEqual(self.upload(self.control, info={"trigger": "x"}).status_code, 400)
+        self.assertEqual(self.upload(self.control, body=b"").status_code, 400)
+        response = self.control.post("/api/v1/elevations", data=b"mp4", content_type="video/mp4",
+                                     headers={"X-Elevation": "{not json"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.upload(self.control, body=b"x" * (web.MAX_CLIP + 1)).status_code, 413)
+        self.assertEqual(self.control.post("/api/v1/state", data=b"x" * (web.MAX_BODY + 1),
+                                           content_type="application/json").status_code, 413)
+
+    def test_public_side_has_none_of_it(self) -> None:
+        job_id = self.upload(self.control).get_json()["id"]
+        self.assertTrue(wait_for(lambda: self.jobs.view(job_id)["verdict"]))   # type: ignore[index]
+        self.assertIn(self.upload(self.public).status_code, (404, 405))
+        for path in (f"/api/v1/elevations/{job_id}", f"/api/v1/elevations/{job_id}/photo.jpg",
+                     f"/api/v1/elevations/{job_id}/clip.mp4"):
+            self.assertEqual(self.public.get(path).status_code, 404)
+        for action in ("claim-fallback", "cancel"):
+            self.assertIn(self.public.post(f"/api/v1/elevations/{job_id}/{action}", json={}).status_code, (404, 405))
+        shown = self.public.get("/api/v1/state").get_json()["elevations"][0]
+        self.assertEqual(set(shown), {"id", "triggered", "trigger", "status", "intruder"})
+        self.assertTrue(shown["intruder"])
+
+    def test_alarm_says_it_notified(self) -> None:
+        self.checker.go = threading.Event()
+        job_id = self.upload(self.control).get_json()["id"]
+        self.control.post("/api/v1/state", json=dict(state(1), notified=[job_id]))
+        self.checker.go.set()
+        self.assertTrue(wait_for(lambda: self.jobs.view(job_id)["status"] == "done"))   # type: ignore[index]
+        self.assertEqual(self.notifier.sent, [])
+
+
+class CheckTests(TempDir):
+    """the alarm's side (elevate.Check) against the real control app, with a fake checker."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        quiet = patch("builtins.print")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        for name, value in (("AFTER_TRIGGER", 0.1), ("POLL", 0.05)):
+            p = patch.object(elevate, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.checker = FakeChecker()
+        self.notifier = FakeNotifier()
+        self.jobs = elevations.Elevations(self.dir / "clips", self.checker, self.notifier)
+        self.jobs.start()
+        app = web.create_app(store.Store(self.file), MagicMock(), ROOT / "server" / "page", control=True,
+                             elevations=self.jobs)
+        port = free_port()
+        tailnet.serve(app, ["127.0.0.1"], port, "control")
+        self.url = f"http://127.0.0.1:{port}"
+        self.assertTrue(wait_for(lambda: EndToEndTests._up(self.url)))
+        self.clip = self.dir / "clip.mp4"
+        self.clip.write_bytes(b"pretend mp4")
+
+    def camera(self, person: bool = False, broken: bool = False) -> Any:
+        cam = MagicMock()
+        clip = MagicMock()
+        clip.wait.return_value = not broken
+        clip.error = "camera isn't running" if broken else ""
+        clip.path, clip.pre = self.clip, 3.0
+        cam.record.return_value = clip
+        cam.saw_person.return_value = person
+        return cam
+
+    def run_check(self, deadline: float = 3.0, url: str = "", **camera: bool) -> tuple[elevate.Check, threading.Event,
+                                                                                        threading.Event]:
+        done, late = threading.Event(), threading.Event()
+        check = elevate.Check(self.camera(**camera), "thermal", on_done=done.set, on_late=late.set,
+                              server_url=url or self.url, deadline=deadline)
+        check.start()
+        return check, done, late
+
+    def test_verdict_in_time(self) -> None:
+        check, done, _ = self.run_check()
+        self.assertTrue(done.wait(3))
+        self.assertTrue(check.result.intruder)
+        self.assertFalse(check.result.we_notify)
+        self.assertEqual(len(self.notifier.sent), 1)   # the server did
+
+    def test_no_verdict_in_time_then_a_late_one(self) -> None:
+        self.checker.delay = 1.0
+        check, done, late = self.run_check(deadline=0.4)
+        self.assertTrue(done.wait(3))
+        self.assertEqual(check.result.claim, "granted")
+        self.assertTrue(check.result.we_notify)
+        self.assertTrue(late.wait(5))                 # still listening
+        self.assertTrue(check.result.late)
+        self.assertTrue(check.result.intruder)
+        self.assertEqual(self.notifier.sent, [])      # the server didn't: the alarm holds the claim
+
+    def test_server_down_answers_fast(self) -> None:
+        began = time.monotonic()
+        check, done, _ = self.run_check(deadline=20, url=f"http://127.0.0.1:{free_port()}")
+        self.assertTrue(done.wait(10))
+        self.assertLess(time.monotonic() - began, 5)  # didn't wait out the 20 s
+        self.assertEqual(check.result.claim, "unreachable")
+        self.assertTrue(check.result.we_notify)
+        self.assertIn("couldn't send the clip", check.result.error)
+
+    def test_no_clip(self) -> None:
+        check, done, _ = self.run_check(broken=True)
+        self.assertTrue(done.wait(10))
+        self.assertTrue(check.result.we_notify)
+        self.assertIn("no clip", check.result.error)
+        self.assertEqual(self.jobs.recent(True), [])  # nothing was sent
+
+    def test_failed_check_doesnt_wait_out_the_deadline(self) -> None:
+        self.checker.fail = True
+        began = time.monotonic()
+        check, done, _ = self.run_check(deadline=20)
+        self.assertTrue(done.wait(10))
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(check.result.claim, "granted")
+        self.assertIn("couldn't check it", check.result.error)
+
+    def test_cancel_tells_the_server(self) -> None:
+        self.checker.go = threading.Event()
+        check, done, _ = self.run_check()
+        self.assertTrue(wait_for(lambda: check.result.job))
+        check.cancel()
+        self.assertTrue(wait_for(lambda: self.jobs.view(check.result.job)["claim"] == "cancelled"))   # type: ignore[index]
+        self.checker.go.set()
+        time.sleep(0.3)
+        self.assertFalse(done.is_set())
+        self.assertEqual(self.notifier.sent, [])
+
+    def test_deadline_and_verdict_together_send_exactly_one(self) -> None:
+        # the deadline lands right around when the verdict does, many times over
+        for i in range(20):
+            self.checker.delay = 0.15 + (i % 5) * 0.03
+            before = len(self.notifier.sent)
+            check, done, late = self.run_check(deadline=0.35)
+            self.assertTrue(done.wait(5))
+            if check.result.we_notify:
+                late.wait(3)
+            self.assertTrue(wait_for(lambda: self.jobs.view(check.result.job)["status"] == "done"))   # type: ignore[index]
+            server = len(self.notifier.sent) - before
+            self.assertEqual(server + int(check.result.we_notify), 1, f"round {i}")
 
 
 # ---------------------------------------------------------------- tailnet

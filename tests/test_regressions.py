@@ -28,6 +28,7 @@ import alarm
 import camera
 import clock
 import dashboard
+import elevate
 import mfrc522
 import notif
 import output
@@ -73,12 +74,48 @@ class FakeReader:
 
 # ---------------------------------------------------------------- alarm
 
+class FakeCheck:
+    """stands in for elevate.Check: the test decides when (and how) it finishes."""
+
+    def __init__(self, camera: Any, trigger: str, on_done: Any, on_late: Any = None, **_: Any) -> None:
+        self.trigger = trigger
+        self.on_done = on_done
+        self.on_late = on_late
+        self.result = elevate.Result()
+        self.cancelled = False
+        self.person = False
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def saw_person(self) -> bool:
+        return self.person
+
+    def finish(self, verdict: dict[str, Any] | None = None, claim: str = "", person: bool = False) -> None:
+        self.result.verdict, self.result.claim, self.person = verdict, claim, person
+        self.result.error = "" if verdict else "no verdict in 20 s"
+        self.on_done()
+
+    def late(self, intruder: bool) -> None:
+        self.result.verdict = verdict(intruder)
+        self.result.late = True
+        self.on_late()
+
+
+def verdict(intruder: bool) -> dict[str, Any]:
+    return {"intruder": intruder, "description": "Person in 5 of 8 frames." if intruder else "Nobody in 8 frames.",
+            "device": "pi-server", "model": "yolo11s"}
+
+
 class AlarmTests(TempFiles):
     def setUp(self) -> None:
         super().setUp()
         for target, value in (("Camera", MagicMock()), ("Thermal", MagicMock()), ("RFID", MagicMock()),
                               ("Clock", MagicMock()), ("AlertOutput", MagicMock()), ("AuthOutput", MagicMock()),
-                              ("StatusLed", MagicMock()),
+                              ("StatusLed", MagicMock()), ("Check", FakeCheck),
                               ("EXIT_DELAY", 0), ("ALERT_DURATION", 0.1), ("COOLDOWN_DURATION", 0.1)):
             p = patch.object(alarm, target, value)
             p.start()
@@ -87,6 +124,7 @@ class AlarmTests(TempFiles):
     def start(self) -> alarm.AlarmSystem:
         system = alarm.AlarmSystem()
         system.notifier.send = MagicMock()
+        system.camera.photo.return_value = b"jpg"
         self.error: BaseException | None = None
 
         def run() -> None:
@@ -104,45 +142,136 @@ class AlarmTests(TempFiles):
     def logs(self, system: alarm.AlarmSystem) -> list[str]:
         return [e["message"] for e in system.notifier.recent(50)][::-1]
 
-    def test_full_cycle(self) -> None:
+    def check(self, system: alarm.AlarmSystem) -> FakeCheck:
+        self.reach(system, State.VERIFYING)
+        self.assertTrue(wait_for(lambda: system.check is not None))
+        return system.check   # type: ignore[return-value]
+
+    def armed_and_tripped(self, event: Event = Event.TRIP) -> tuple[alarm.AlarmSystem, FakeCheck]:
         system = self.start()
         system.events.put(Event.DASHBOARD_ARM)
         self.reach(system, State.ARMED)
-        system.events.put(Event.TRIP)
-        self.reach(system, State.VERIFYING)
-        self.assertTrue(wait_for(lambda: system.camera.activate.called))
-        system.events.put(Event.CONFIRM)
+        time.sleep(0.02)   # past the entry flush
+        system.events.put(event)
+        return system, self.check(system)
+
+    def test_full_cycle(self) -> None:
+        system, check = self.armed_and_tripped()
+        self.assertEqual(check.trigger, "thermal")
+        check.finish(verdict(True))
         self.reach(system, State.COOLDOWN)
-        system.notifier.send.assert_called_once()
+        system.alert.on.assert_called_once()
+        system.notifier.send.assert_not_called()   # the server notified, not us
         self.reach(system, State.ARMED)
         # first time fresh, after the alert not
         self.assertTrue(wait_for(lambda: system.thermal.activate.call_count == 2))
         self.assertEqual([c.args for c in system.thermal.activate.call_args_list], [(True,), (False,)])
+        self.assertEqual([c.args for c in system.camera.watch.call_args_list], [(True,), (False,)])
         # only the real arm is logged, not the re-arm
-        self.assertEqual(self.logs(system), ["Armed from dashboard"])
+        self.assertEqual(self.logs(system)[0], "Armed from dashboard")
+        self.assertNotIn("Armed from dashboard", self.logs(system)[1:])
+
+    def test_camera_can_trigger_too(self) -> None:
+        _, check = self.armed_and_tripped(Event.PERSON)
+        self.assertEqual(check.trigger, "camera")
+
+    def test_camera_runs_only_while_armed(self) -> None:
+        system = self.start()
+        system.events.put(Event.DASHBOARD_ARM)
+        self.reach(system, State.ARMED)
+        self.assertTrue(wait_for(lambda: system.camera.start.called))
+        system.events.put(Event.DASHBOARD_DISARM)
+        self.reach(system, State.DISARMED)
+        self.assertTrue(wait_for(lambda: system.camera.stop.called))
+
+    def test_false_alarm(self) -> None:
+        system, check = self.armed_and_tripped()
+        check.finish(verdict(False))
+        self.reach(system, State.ARMED)
+        time.sleep(0.05)
+        system.notifier.send.assert_not_called()
+        system.alert.on.assert_not_called()
+        self.assertTrue(any(m.startswith("False alarm (pi-server, yolo11s") for m in self.logs(system)))
+
+    def test_no_verdict_but_our_camera_saw_someone(self) -> None:
+        system, check = self.armed_and_tripped()
+        check.finish(claim="granted", person=True)
+        self.reach(system, State.ALERT)
+        system.notifier.send.assert_called_once()
+        self.assertIn("own camera", system.notifier.send.call_args.args[0])
+        self.assertNotIn("priority", system.notifier.send.call_args.kwargs)   # urgent, the default
+
+    def test_no_verdict_and_thermal_only_is_a_quiet_heads_up(self) -> None:
+        system, check = self.armed_and_tripped()
+        check.finish(claim="unreachable")
+        self.reach(system, State.ARMED)
+        time.sleep(0.05)
+        system.alert.on.assert_not_called()
+        system.notifier.send.assert_called_once()
+        self.assertEqual(system.notifier.send.call_args.kwargs["priority"], "default")
+        self.assertIn("Heads-up", system.notifier.send.call_args.args[0])
+
+    def test_server_finished_at_the_last_moment(self) -> None:
+        system, check = self.armed_and_tripped()
+        check.finish(verdict(True), claim="denied")   # claim refused, the answer had the verdict
+        self.reach(system, State.ALERT)
+        system.notifier.send.assert_not_called()
+
+    def test_late_false_alarm_ends_the_alert(self) -> None:
+        with patch.object(alarm, "ALERT_DURATION", 5):
+            system, check = self.armed_and_tripped()
+            check.finish(claim="granted", person=True)
+            self.reach(system, State.ALERT)
+            check.late(intruder=False)
+            self.reach(system, State.ARMED)
+        system.alert.off.assert_called()
+        self.assertEqual(system.notifier.send.call_count, 2)
+        self.assertIn("False alarm after all", system.notifier.send.call_args.args[0])
+
+    def test_late_intruder_after_a_heads_up_sets_it_off(self) -> None:
+        system, check = self.armed_and_tripped()
+        check.finish(claim="unreachable")
+        self.reach(system, State.ARMED)
+        check.late(intruder=True)
+        self.reach(system, State.ALERT)
+        self.assertIn("confirmed after all", system.notifier.send.call_args.args[0])
+
+    def test_disarming_calls_the_check_off(self) -> None:
+        system, check = self.armed_and_tripped()
+        system.events.put(Event.RFID_ACCEPT)
+        self.reach(system, State.DISARMED)
+        self.assertTrue(check.cancelled)
+        check.finish(verdict(True))   # too late: ignored
+        time.sleep(0.05)
+        self.assertEqual(system.state, State.DISARMED)
+        system.alert.on.assert_not_called()
 
     def test_disarm_from_every_state(self) -> None:
-        paths: dict[State, list[Event]] = {
-            State.ARMED: [], State.VERIFYING: [Event.TRIP],
-            State.ALERT: [Event.TRIP, Event.CONFIRM], State.COOLDOWN: [Event.TRIP, Event.CONFIRM],
-        }
-        for target, path in paths.items():
+        paths: dict[State, bool | None] = {State.ARMED: None, State.VERIFYING: False, State.ALERT: True,
+                                           State.COOLDOWN: True}
+        for target, intruder in paths.items():
             for how, source in ((Event.RFID_ACCEPT, "card"), (Event.DASHBOARD_DISARM, "dashboard"),
                                 (Event.SCHEDULED_DISARM, "schedule")):
                 with self.subTest(state=target, how=how), \
                      patch.object(alarm, "ALERT_DURATION", 0.05 if target == State.COOLDOWN else 0.5), \
-                     patch.object(alarm, "COOLDOWN_DURATION", 0.5), patch.object(alarm, "TIME_FOR_VERIFY", 0.5):
+                     patch.object(alarm, "COOLDOWN_DURATION", 0.5):
                     system = self.start()
                     system.events.put(Event.SCHEDULED_ARM)
                     self.reach(system, State.ARMED)
-                    for event in path:
+                    if intruder is not None:
                         time.sleep(0.02)   # past the entry flush
-                        system.events.put(event)
+                        system.events.put(Event.TRIP)
+                        check = self.check(system)
+                        if intruder:
+                            check.finish(verdict(True))
                     self.reach(system, target)
                     system.events.put(how)
+                    if target == State.VERIFYING and how == Event.SCHEDULED_DISARM:
+                        time.sleep(0.05)
+                        check.finish(verdict(False))   # the schedule waits for the check to end
                     self.reach(system, State.DISARMED)
-                    self.assertTrue(wait_for(lambda: len(self.logs(system)) == 2))
-                    self.assertEqual(self.logs(system), ["Armed from schedule", f"Disarmed from {source}"])
+                    self.assertTrue(wait_for(lambda: f"Disarmed from {source}" in self.logs(system)))
+                    self.assertEqual(self.logs(system)[0], "Armed from schedule")
 
     def test_pressing_arm_twice_logs_once(self) -> None:
         system = self.start()
@@ -153,28 +282,28 @@ class AlarmTests(TempFiles):
         self.assertEqual(self.logs(system), ["Armed from dashboard"])
 
     def test_push_goes_out_even_if_the_siren_raises(self) -> None:
-        system = self.start()
+        system, check = self.armed_and_tripped()
         system.alert.on.side_effect = OSError("no siren")
-        system.events.put(Event.DASHBOARD_ARM)
-        self.reach(system, State.ARMED)
-        time.sleep(0.02)
-        system.events.put(Event.TRIP)
-        self.reach(system, State.VERIFYING)
-        time.sleep(0.05)
-        system.events.put(Event.CONFIRM)
+        check.finish(claim="granted", person=True)
         self.assertTrue(wait_for(lambda: system.notifier.send.called))
 
-    def test_camera_error_ends_verifying(self) -> None:
+    def test_camera_problems_are_not_spammed(self) -> None:
         system = self.start()
-        system.camera.activate.side_effect = lambda: system._camera_failed("broken")
-        system.events.put(Event.DASHBOARD_ARM)
-        self.reach(system, State.ARMED)
         for _ in range(3):
-            time.sleep(0.05)
-            system.events.put(Event.TRIP)
-            self.assertTrue(wait_for(lambda: system.previous_state == State.VERIFYING))
-        system.notifier.send.assert_not_called()
-        self.assertEqual(self.logs(system).count("broken"), 1)   # no log spam
+            system._camera_failed("broken")
+        self.assertEqual(self.logs(system).count("broken"), 1)
+
+    def test_link_gets_state_and_commands(self) -> None:
+        system = self.start()
+        system.link = MagicMock()
+        system.link_command("arm")
+        self.reach(system, State.ARMED)
+        self.assertTrue(wait_for(lambda: system.link.changed.called))   # type: ignore[union-attr]
+        state = system.link_state()
+        self.assertEqual(state["state"], "ARMED")
+        self.assertEqual(state["log"][0]["message"], "Armed from dashboard")
+        system.link_command("disarm")
+        self.reach(system, State.DISARMED)
 
     def test_flush_keeps_order(self) -> None:
         system = alarm.AlarmSystem()
@@ -261,20 +390,6 @@ class StatusLedTests(unittest.TestCase):
         self.led.alert(True)
         time.sleep(0.3)
         self.assertEqual(self.shown, [output.GREEN, "closed"])
-
-
-class CameraTests(unittest.TestCase):
-    def test_stuck_check_is_reported(self) -> None:
-        errors: list[str] = []
-        with patch.object(camera.Camera, "__init__", lambda self: None):
-            cam = camera.Camera()   # type: ignore[call-arg]
-        cam.on_error = errors.append
-        cam._lock = threading.Lock()
-        cam._stop = threading.Event()
-        cam._stop.set()
-        cam._thread = MagicMock()   # is_alive() is truthy: never stops
-        cam.activate()
-        self.assertEqual(len(errors), 1)
 
 
 # ---------------------------------------------------------------- thermal
