@@ -207,6 +207,9 @@ or run it by hand with `./run.sh server`. settings are environment variables, al
 | `CONTROL_HOST` | address(es) for the control side, comma separated. default: the pi's tailscale ones |
 | `SERVER_DATA` | the file it saves the last state + commands to. default `server/server.json` (gitignored) |
 | `SERVER_CLIPS` | where the alarm's clips and the check results go. default `server/clips/` (gitignored, the newest 30) |
+| `INFERENCE_DEVICES` | helpers that can check clips instead (see "inference helper" below), `name=url`, comma separated, best first. ours: `fedoravon=http://fedoravon:5070` |
+| `INFERENCE_DEVICE` | `auto` (default: the first helper that's up, else the server itself), `server` (always the server), or a helper's name |
+| `FORWARD_BUDGET` | seconds a helper gets for a check before the server does it itself. default 5 |
 | `NTFY_TOPIC` etc. | the same as the alarm's (see above): the server sends the intruder notification when its check says so. use the same topic |
 
 and on the alarm (pi-system), next to `NTFY_TOPIC`:
@@ -231,6 +234,42 @@ like a card.
 
 to go back to how things were before the server: `git switch main` (or the `pre-server` tag), and
 `server/install_service.sh --remove` on pi-server.
+
+## inference helper (the laptop)
+
+a stronger machine can check the clips instead of pi-server: the laptop, with its gpu. it runs a bigger
+detector (yolo11x) on 24 frames of the clip instead of 8, and for an intruder it asks a vision language
+model (qwen3-vl, through [ollama](https://ollama.com)) for one sentence about who's there, which goes in the
+notification: "Intruder detected (thermal sensor). A man in a dark hoodie is opening the door. Person in 20
+of 24 frames (best 94%). Checked by fedoravon (yolo11x + qwen3-vl:4b-instruct)."
+
+it's not a service, you start it when you want it (for the demo):
+
+```
+helper/setup.sh       # once: helper/.venv (gpu onnxruntime), the yolo11x model, ollama + the vision model
+./run.sh helper       # start it. ctrl+c to stop
+```
+
+pi-server finds it at its next sync (within a minute) and sends it the checks from then on. if it's
+stopped, or fails, or takes longer than `FORWARD_BUDGET` (5 s), pi-server does the check itself, so
+nothing depends on the laptop being there. the dashboard says where checks are running right now.
+
+- it only listens on the laptop's tailscale address (port 5070), and ollama only on 127.0.0.1
+- it starts ollama itself if it isn't running, and keeps the model loaded on the gpu
+- it always answers within its budget: it checks fewer frames if it's slow, and sends the verdict
+  without a description if the model is slow
+- without a working nvidia driver it still runs, on the cpu, with 8 frames. `nvidia-smi` has to work
+  for the gpu (after a driver update, that means a reboot)
+- a friend's machine works the same way: run it there and add `name=http://their-machine:5070` to
+  `INFERENCE_DEVICES` on pi-server
+
+| environment variable | what it does |
+|---|---|
+| `HELPER_NAME` | its name in verdicts and on the dashboard. default: the hostname |
+| `HELPER_PORT` | default 5070 |
+| `HELPER_FRAMES` | frames of a clip to check. default 24 on the gpu, 8 without |
+| `HELPER_VLM` | the ollama model for descriptions. default `qwen3-vl:4b-instruct`, empty = none |
+| `HELPER_MODEL` | the detector. default `helper/models/yolo11x.onnx` (made by `helper/setup.sh`) |
 
 ## rfid cards
 
@@ -276,6 +315,10 @@ moved to `src/cards.json.bad` and the list starts empty.
 | `server/elevations.py` | the checks: one at a time, their answers, and who sends the notification |
 | `server/inference.py` | the check itself: yolo11s on 8 frames of a clip |
 | `server/jsonfile.py` | saving the server's json files safely |
+| `server/devices.py` | which machine checks a clip: a helper when one is up (health checked at every sync), else the server |
+| `helper/helper.py` | the inference helper for the laptop: yolo11x on the gpu + a description |
+| `helper/describe.py` | the description: a vision language model through ollama |
+| `helper/setup.sh` | sets a machine up to run the helper (no sudo) |
 | `server/page/` | the server's page. edit it while it runs |
 | `server/install_service.sh` | installs the server as a systemd user service |
 | `camera_detection/` | the yolo models: yolo11n (the alarm's camera) and yolo11s (the server) |

@@ -13,14 +13,15 @@
 #   src/detection.jpg      the last photo from test_camera.py
 #   server/server.json     the dashboard server's last alarm state and commands
 #   clips/, server/clips/  recorded clips (the alarm's and the server's)
+#   helper/.venv, helper/models   the laptop helper's python environment and its yolo11x model
 #
 # always removed (regenerated automatically):
 #   __pycache__/ folders, and leftover *.tmp files from saving cards/schedule
 #
 # not removed: this script, the other .sh files, requirements.txt, the git repo,
 # and anything system-wide (apt packages like mpg123, raspi-config settings, env vars
-# like NTFY_TOPIC), or the dashboard server's service (server/install_service.sh --remove).
-# those are yours to undo by hand.
+# like NTFY_TOPIC), the dashboard server's service (server/install_service.sh --remove), or
+# ollama and its models (see helper/setup.sh). those are yours to undo by hand.
 
 set -u
 
@@ -93,6 +94,8 @@ ask_remove "$ROOT/src/detection.jpg" "last photo from test_camera.py"
 ask_remove "$ROOT/server/server.json" "dashboard server's last alarm state and commands"
 ask_remove "$ROOT/clips" "the alarm's recorded clips"
 ask_remove "$ROOT/server/clips" "the server's copies of the clips, and the check results"
+ask_remove "$ROOT/helper/.venv" "the helper's python environment, rebuild with helper/setup.sh"
+ask_remove "$ROOT/helper/models" "the helper's yolo11x model, made again by helper/setup.sh"
 
 if [ "$DRY" = 1 ]; then
     echo "(dry run: nothing was removed)"
