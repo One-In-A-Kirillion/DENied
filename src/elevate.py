@@ -214,10 +214,10 @@ class Check:
                 response.raise_for_status()
                 return str(response.json()["id"])
             except (requests.RequestException, ValueError, KeyError, OSError) as err:
-                error = str(err)
+                error = _why(err)
                 print(f"Check: upload {attempt + 1}/{UPLOAD_TRIES} failed ({err})")
                 self._cancelled.wait(1.0)
-        self.result.error = f"couldn't send the clip to the server ({error or 'out of time'})"
+        self.result.error = f"couldn't send the clip to the server: {error or 'out of time'}"
         return ""
 
     def _get(self, path: str) -> dict[str, Any] | None:
@@ -235,3 +235,14 @@ class Check:
             return response.json()
         except (requests.RequestException, ValueError):
             return None
+
+
+def _why(err: Exception) -> str:
+    """a short reason, for the dashboard log and the phone (not the whole urllib3 error)."""
+    if isinstance(err, requests.ConnectionError):
+        return "server not reachable"
+    if isinstance(err, requests.Timeout):
+        return "server didn't answer in time"
+    if isinstance(err, requests.HTTPError) and err.response is not None:
+        return f"server said {err.response.status_code}"
+    return type(err).__name__
