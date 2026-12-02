@@ -54,7 +54,7 @@ async function refresh() {
   let hint = "press to " + want;
   if (!s.control) hint = "view only";
   else if (pending) hint = pending.action + " sent, waiting for the alarm";
-  if (alarm && !reachable) hint = "alarm not reachable, this is its last known state. " + hint;
+  if (alarm && !reachable) hint = "Alarm unreachable";
   $("hint").textContent = note || hint;
 
   const rows = [["Alarm", s.reachable === null ? "checking..." : reachable ? "online" : "NOT REACHABLE" + (s.error ? " (" + s.error + ")" : "")]];
