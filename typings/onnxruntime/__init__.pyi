@@ -9,6 +9,7 @@ class SessionOptions:
     intra_op_num_threads: int
     inter_op_num_threads: int
     log_severity_level: int
+    def add_session_config_entry(self, config_key: str, config_value: str) -> None: ...
 
 class NodeArg:
     name: str
