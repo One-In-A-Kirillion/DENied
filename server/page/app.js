@@ -75,6 +75,26 @@ async function refresh() {
   if (!s.control) return;
   fill($("notes"), ((alarm && alarm.log) || []).map(n => [when(n.time), n.message, n.kind === "info" ? "info" : n.ok ? "sent" : "FAILED"]));
   fill($("commands"), s.commands.map(c => [when(c.created), c.action, c.status]));
+  drawPhoto((s.elevations || []).find(j => j.status === "done"));
+}
+
+// the photo of the newest finished check (the frame the server picked, with its boxes). control side
+// only: the public side never gets photos. the picture is only reloaded when the newest check changes
+let shownJob = null;
+function drawPhoto(job) {
+  const id = job ? job.id : "";
+  if (id === shownJob) return;
+  shownJob = id;
+  const box = $("photo");
+  box.textContent = "";
+  if (!job) { box.textContent = "No photo"; return; }
+  const img = document.createElement("img");
+  img.src = "/api/v1/elevations/" + id + "/photo.jpg";
+  img.alt = "last detection";
+  img.onerror = () => { box.textContent = "No photo"; };
+  const caption = document.createElement("div");
+  caption.textContent = when(job.triggered) + (job.verdict.intruder ? ": intruder" : ": no intruder");
+  box.append(img, caption);
 }
 
 // each check of a trigger (see the server's elevations.py). the public side only gets

@@ -24,3 +24,6 @@ td:first-child{white-space:nowrap}
 .bad{color:var(--red);font-weight:600}
 a{color:var(--ink)}
 .wide{grid-column:1/-1}
+#photo{display:flex;flex-direction:column;gap:6px;min-height:0;color:var(--muted);font-size:.85rem}
+#photo img{min-height:0;width:100%;object-fit:contain;border:1px solid var(--ink)}
+#photo div{font:.75rem var(--mono)}

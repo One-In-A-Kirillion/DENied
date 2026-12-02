@@ -191,7 +191,7 @@ class AlarmTests(TempFiles):
         time.sleep(0.05)
         system.notifier.send.assert_not_called()
         system.alert.on.assert_not_called()
-        self.assertTrue(any(m.startswith("False alarm (pi-server, yolo11s") for m in self.logs(system)))
+        self.assertTrue(any(m.startswith("False alarm.") for m in self.logs(system)))
 
     def test_no_verdict_but_our_camera_saw_someone(self) -> None:
         system, check = self.armed_and_tripped()

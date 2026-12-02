@@ -390,15 +390,14 @@ class AlarmSystem:
         r = check.result
         if r.verdict is not None:
             v = r.verdict
-            by = f"{v.get('device', '?')}, {v.get('model', '?')}, {r.seconds:.1f} s after the trigger"
             if r.intruder:
                 # the server took the notification (claim) and sent it
-                self.notifier.log(f"Intruder confirmed ({by}). {v.get('description', '')}")
+                self.notifier.log(f"Intruder confirmed. {v.get('description', '')}")
                 photo = self.camera.photo()
                 if photo is not None:
                     self.notifier.keep_photo(photo)
                 return State.ALERT
-            self.notifier.log(f"False alarm ({by}). {v.get('description', '')}")
+            self.notifier.log(f"False alarm. {v.get('description', '')}")
             return self.idle_state()
 
         if not r.we_notify:
@@ -431,7 +430,7 @@ class AlarmSystem:
         alerting = self.state in (State.ALERT, State.COOLDOWN)
         if check.result.intruder:
             if alerting:
-                self.notifier.log(f"Intruder confirmed after all ({by}). {v.get('description', '')}")
+                self.notifier.log(f"Intruder confirmed after all. {v.get('description', '')}")
                 return None
             self.notifier.send(f"Intruder confirmed after all ({by}). {v.get('description', '')}",
                                self.camera.photo())
@@ -440,7 +439,7 @@ class AlarmSystem:
             self.notifier.send(f"False alarm after all: the server checked the clip ({by}). "
                                f"{v.get('description', '')}", priority="default")
             return self.idle_state()
-        self.notifier.log(f"Checked after all, no intruder ({by}). {v.get('description', '')}")
+        self.notifier.log(f"Checked after all, no intruder. {v.get('description', '')}")
         return None
 
     def do_alert(self) -> State:
