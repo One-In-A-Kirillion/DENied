@@ -238,6 +238,7 @@ class ClipCheckTests(unittest.TestCase):
         checker = inference.ClipChecker.__new__(inference.ClipChecker)
         checker.detector = Fake()   # type: ignore[assignment]
         checker.device = "test"
+        checker.frames = inference.CHECK_FRAMES
         verdict, photo = checker.check(self.clip, pre=3.0)
         self.assertIsNotNone(photo)
         return verdict

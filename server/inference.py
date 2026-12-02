@@ -2,6 +2,9 @@
 
     checker = ClipChecker()
     verdict, photo = checker.check(path, pre=3.2)   # pre: s of the clip from before the trigger
+    found = checker.analyze(path, pre=3.2)          # the same, plus the best frame without boxes
+
+the laptop helper (helper/) uses this too, with yolo11x on the gpu and more frames.
 
 on the pi 5 one frame takes about 0.5 s (yolo11n 0.2 s, yolo11m 1.4 s, measured), so
 CHECK_FRAMES frames is about 4 s. the frames are spread out, with most of them after the
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import socket
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
@@ -43,15 +47,29 @@ class Verdict(TypedDict):
     seconds: float # how long the check took
 
 
+@dataclass
+class Analysis:
+    verdict: Verdict
+    photo: bytes | None # the best frame as a JPEG, with boxes
+    best: MatLike | None # the best frame with a person, without boxes (what the helper's vlm looks at)
+
+
 class ClipChecker:
-    def __init__(self, model_path: Path = MODEL_PATH, size: int = IMAGE_SIZE) -> None:
-        self.detector = Detector(model_path, size)
-        self.device = socket.gethostname()
+    def __init__(self, model_path: Path = MODEL_PATH, size: int = IMAGE_SIZE, frames: int = CHECK_FRAMES,
+                 gpu: bool = False, device: str | None = None) -> None:
+        self.detector = Detector(model_path, size, gpu=gpu)
+        self.frames = frames
+        self.device = device or socket.gethostname()
 
     def check(self, clip: Path, pre: float) -> tuple[Verdict, bytes | None]:
         """the verdict, and a photo (the best frame, with boxes). OSError if the clip can't be read."""
+        found = self.analyze(clip, pre)
+        return found.verdict, found.photo
+
+    def analyze(self, clip: Path, pre: float) -> Analysis:
         began = time.monotonic()
-        frames = read_frames(clip, pre)
+        # about a quarter of them from before the trigger (2 of 8, 6 of 24)
+        frames = read_frames(clip, pre, self.frames, max(1, round(self.frames * BEFORE_TRIGGER / CHECK_FRAMES)))
         if not frames:
             raise OSError("no frames in the clip")
 
@@ -97,7 +115,7 @@ class ClipChecker:
             "best": round(best, 3),
             "seconds": round(time.monotonic() - began, 2),
         }
-        return verdict, photo
+        return Analysis(verdict, photo, best_people[1] if best_people else None)
 
 
 def read_frames(clip: Path, pre: float, count: int = CHECK_FRAMES, before: int = BEFORE_TRIGGER) -> list[MatLike]:

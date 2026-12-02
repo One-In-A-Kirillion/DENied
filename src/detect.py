@@ -57,7 +57,8 @@ class Detection(NamedTuple):
 
 class Detector:
     def __init__(self, model_path: Path | str, size: int, threads: int = THREADS,
-                 min_confidence: float = MIN_CONFIDENCE) -> None:
+                 min_confidence: float = MIN_CONFIDENCE, gpu: bool = False) -> None:
+        """gpu: use cuda if onnxruntime has it (onnxruntime-gpu, the laptop helper), else the cpu."""
         if not Path(model_path).is_file():
             raise FileNotFoundError(f"Detector: model not found at {model_path}")
         self.size = size
@@ -70,8 +71,13 @@ class Detector:
         # its threads spin (busy-wait) after every run by default. the alarm runs it a few
         # times a minute, so that was most of its cpu: 46% -> 32% of a core on the pi 4
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self._session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+        providers = ["CPUExecutionProvider"]
+        if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
+            providers.insert(0, "CUDAExecutionProvider")
+        self._session = ort.InferenceSession(str(model_path), options, providers=providers)
         self._input = self._session.get_inputs()[0].name
+        # what it really got: cuda falls back to the cpu without saying so if the driver is broken
+        self.gpu = self._session.get_providers()[0] == "CUDAExecutionProvider"
         # the first run is slow, so do it now instead of during an intrusion
         self.detect(np.zeros((size, size, 3), dtype=np.uint8))
 
