@@ -60,6 +60,12 @@ async function refresh() {
   const rows = [["Alarm", s.reachable === null ? "checking..." : reachable ? "online" : "NOT REACHABLE" + (s.error ? " (" + s.error + ")" : "")]];
   rows.push(["Last heard", s.last_seen ? ago(s.last_seen, s.now) : "never"]);
   if (alarm) rows.push(["State from", when(alarm.time) + " (v" + alarm.version + ")"]);
+  if (s.inference) {
+    // where the next check would run, then each helper (the laptop) and how its last health check went
+    rows.push(["Checks run on", s.inference.next + (s.inference.setting === "auto" ? "" : " (set to " + s.inference.setting + ")")]);
+    s.inference.devices.forEach(d => rows.push([d.name, d.healthy ? "ready" + (d.model ? ": " + d.model : "") + (d.gpu ? " (gpu)" : "")
+      : d.healthy === null ? "not checked yet" : "down (" + d.error + ")"]));
+  }
   fill($("status"), rows);
   if (!reachable) $("status").rows[0].cells[1].className = "bad";
 

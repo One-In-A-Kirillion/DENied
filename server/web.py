@@ -40,6 +40,7 @@ from typing import Any, cast
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from flask.typing import ResponseReturnValue
 
+from devices import Devices
 from elevations import Elevations, check_info
 from store import Store
 from sync import Sync
@@ -54,7 +55,7 @@ def _body() -> Any:
 
 
 def create_app(store: Store, sync: Sync, page_dir: Path, control: bool,
-               elevations: Elevations | None = None) -> Flask:
+               elevations: Elevations | None = None, devices: Devices | None = None) -> Flask:
     app = Flask(__name__, static_folder=None) # page/ is served by hand, below
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
     if control:
@@ -79,6 +80,8 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool,
     def get_state() -> ResponseReturnValue:
         view = store.view(control)
         view["elevations"] = elevations.recent(control) if elevations is not None else []
+        if control and devices is not None:
+            view["inference"] = devices.view() # where checks run: the helpers and their health
         return jsonify(view)
 
     if not control:

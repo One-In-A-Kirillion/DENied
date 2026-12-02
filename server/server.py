@@ -20,6 +20,10 @@ settings, all optional (environment variables, or Environment= in the service):
     SYNC_INTERVAL  s between checks on the alarm        default 60
     SERVER_DATA    the json file it saves to            default server/server.json
     SERVER_CLIPS   folder for the alarm's clips + jobs  default server/clips
+    INFERENCE_DEVICES  helpers that can check clips for us, name=url, comma separated, in
+                   order of preference. e.g. fedoravon=http://fedoravon:5070. default none
+    INFERENCE_DEVICE   auto | server | <a name from the list>. default auto (see devices.py)
+    FORWARD_BUDGET s a helper gets for one check     default 6
     NTFY_TOPIC etc.  phone notifications, same as the alarm's (see notif.py). the server
                    sends the intruder alert when its own check says so
 """
@@ -31,6 +35,7 @@ import signal
 import threading
 from pathlib import Path
 
+from devices import FORWARD_BUDGET, Devices, Router
 from elevations import Elevations
 from inference import ClipChecker
 from notif import Notifier
@@ -49,6 +54,9 @@ PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "8055"))
 SYNC_INTERVAL = float(os.environ.get("SYNC_INTERVAL", "60"))
 DATA_FILE = Path(os.environ.get("SERVER_DATA", str(HERE / "server.json")))
 CLIPS_DIR = Path(os.environ.get("SERVER_CLIPS", str(HERE / "clips")))
+INFERENCE_DEVICES = os.environ.get("INFERENCE_DEVICES", "")
+INFERENCE_DEVICE = os.environ.get("INFERENCE_DEVICE", "auto")
+BUDGET = float(os.environ.get("FORWARD_BUDGET", str(FORWARD_BUDGET)))
 
 
 # `kill` / systemd stop (SIGTERM) should shut down the same way ctrl+c does
@@ -60,18 +68,20 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _terminate)
 
     store = Store(DATA_FILE)
-    sync = Sync(store, SYSTEM_URL, SYNC_INTERVAL)
-    elevations = Elevations(CLIPS_DIR, ClipChecker(), Notifier())
+    devices = Devices(INFERENCE_DEVICES, INFERENCE_DEVICE)
+    sync = Sync(store, SYSTEM_URL, SYNC_INTERVAL, on_sync=devices.check_health) # syncs right away
+    elevations = Elevations(CLIPS_DIR, Router(devices, ClipChecker(), BUDGET), Notifier())
     control_hosts = [h.strip() for h in CONTROL_HOST.split(",") if h.strip()]
 
     # public first: it never has to wait for tailscale
     serve(create_app(store, sync, PAGE_DIR, control=False, elevations=elevations),
           ["127.0.0.1"], PUBLIC_PORT, "public")
-    serve(create_app(store, sync, PAGE_DIR, control=True, elevations=elevations),
+    serve(create_app(store, sync, PAGE_DIR, control=True, elevations=elevations, devices=devices),
           control_hosts or tailscale_ips, CONTROL_PORT, "control")
     elevations.start()
     sync.start()
-    print(f"Server: alarm at {SYSTEM_URL}, checking every {SYNC_INTERVAL:g} s")
+    print(f"Server: alarm at {SYSTEM_URL}, checking every {SYNC_INTERVAL:g} s. "
+          f"clips checked by: {devices.setting} ({', '.join(d.name for d in devices.devices) or 'no helpers'})")
 
     try:
         threading.Event().wait() # the work happens in the threads

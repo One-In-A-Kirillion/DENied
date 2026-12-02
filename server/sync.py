@@ -16,13 +16,15 @@ say "not reachable" for a whole minute):
        (and a reboot on either side)
     2. push the pending command again, if the last push didn't get through. (web.py
        also pokes us when the alarm pushes its state, so it usually goes sooner)
-(inference device health checks get added here later.)
+    0. before both: on_sync(), which is the helpers' health check (devices.py). it only
+       happens here, so a check of a clip never waits on a health check
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import requests
@@ -35,8 +37,10 @@ API = "/api/v1"
 
 
 class Sync:
-    def __init__(self, store: Store, system_url: str, interval: float) -> None:
+    def __init__(self, store: Store, system_url: str, interval: float,
+                 on_sync: Callable[[], None] | None = None) -> None:
         self.store = store
+        self.on_sync = on_sync
         self.system_url = system_url.rstrip("/")
         self.interval = interval
         self._wake = threading.Event()
@@ -77,6 +81,11 @@ class Sync:
 
     def sync_once(self) -> bool:
         """True if the alarm answered."""
+        if self.on_sync is not None:
+            try:
+                self.on_sync()
+            except Exception as err: # a broken health check mustn't stop the sync
+                print(f"Sync: on_sync failed ({err})")
         reached = False
         try:
             response = requests.get(f"{self.system_url}{API}/state", timeout=TIMEOUT)
