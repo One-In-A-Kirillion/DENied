@@ -8,7 +8,9 @@ every network call to the alarm happens here, never in a web request, so a slow 
 dead alarm can't make the dashboard hang. a request only queues the command and
 pokes this thread.
 
-each sync (right away at start, then every `interval` s):
+each sync (right away at start, then every `interval` s, or every RETRY_INTERVAL s while
+the alarm can't be reached, so at boot, when tailscale isn't up yet, the page doesn't
+say "not reachable" for a whole minute):
     1. ask the alarm for its state and keep it if it's newer than ours. the alarm
        also pushes its state whenever it changes, so this only catches lost pushes
        (and a reboot on either side)
@@ -28,6 +30,7 @@ import requests
 from store import Store
 
 TIMEOUT = 5 # s per request to the alarm
+RETRY_INTERVAL = 10 # s between syncs while the alarm can't be reached
 API = "/api/v1"
 
 
@@ -64,14 +67,17 @@ class Sync:
                 return
             try:
                 if time.monotonic() >= next_sync:
-                    next_sync = time.monotonic() + self.interval
-                    self.sync_once()
+                    next_sync = time.monotonic() + self.interval # first, so an error can't make it spin
+                    if not self.sync_once():
+                        next_sync = time.monotonic() + min(self.interval, RETRY_INTERVAL)
                 else:
                     self.push_command()
             except Exception as err: # anything: a dead sync thread would never retry again
                 print(f"Sync: error ({err}), carrying on")
 
-    def sync_once(self) -> None:
+    def sync_once(self) -> bool:
+        """True if the alarm answered."""
+        reached = False
         try:
             response = requests.get(f"{self.system_url}{API}/state", timeout=TIMEOUT)
             response.raise_for_status()
@@ -79,6 +85,7 @@ class Sync:
         except (requests.RequestException, ValueError) as err:
             self._unreachable(err)
         else:
+            reached = True
             self.store.reached(True)
             try:
                 if self.store.offer_state(state):
@@ -86,6 +93,7 @@ class Sync:
             except ValueError as err:
                 print(f"Sync: alarm sent a bad state ({err})")
         self.push_command()
+        return reached
 
     def push_command(self) -> None:
         command = self.store.pending()

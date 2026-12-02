@@ -96,11 +96,11 @@ class Store:
         state = check_state(state)
         with self._lock:
             self._last_seen = time.time()
-            if not is_newer(state, self._alarm):
-                return False
-            self._alarm = copy.deepcopy(state)
+            kept = is_newer(state, self._alarm)
+            if kept:
+                self._alarm = copy.deepcopy(state)
             self._save()
-            return True
+            return kept
 
     def reached(self, ok: bool, error: str = "") -> None:
         """result of the server's own attempt to talk to the alarm."""
@@ -108,7 +108,10 @@ class Store:
             self._reachable = ok
             self._error = "" if ok else error
             if ok:
+                # saved too (once a sync, a tiny file), so after a restart the page doesn't
+                # say we last heard from it whenever the state last changed
                 self._last_seen = time.time()
+                self._save()
 
     def link(self) -> tuple[bool | None, str]:
         """(could we reach the alarm last time, and if not why). None = haven't tried yet."""

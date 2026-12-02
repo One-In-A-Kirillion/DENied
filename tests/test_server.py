@@ -144,6 +144,13 @@ class StoreTests(TempDir):
         self.assertIsNone(s.view(True)["alarm"])
         self.assertEqual((self.dir / "server.json.bad").read_text(), '{"alarm": ')
 
+    def test_last_contact_is_kept_across_restarts(self) -> None:
+        s = store.Store(self.file)
+        s.reached(True)
+        seen = s.view(True)["last_seen"]
+        self.assertIsNotNone(seen)
+        self.assertEqual(store.Store(self.file).view(True)["last_seen"], seen)
+
     def test_only_recent_finished_commands_are_kept(self) -> None:
         s = store.Store(self.file)
         for _ in range(store.RECENT_COMMANDS + 5):
@@ -415,6 +422,15 @@ class EndToEndTests(TempDir):
         with patch.object(link, "tailscale_ips", slow_tailscale):
             the_link.start()
             self.assertTrue(wait_for(lambda: alarm.commands == ["disarm"], timeout=3))
+
+    def test_looks_again_soon_while_the_alarm_is_unreachable(self) -> None:
+        self.sync.interval = 60
+        with patch.object(sync, "RETRY_INTERVAL", 0.3):
+            self.sync.start()
+            self.assertTrue(wait_for(lambda: self.store.link()[0] is False))   # at boot, alarm not there yet
+            self.start_alarm(push=False)   # nothing pushed: only a sync can find it
+            self.assertTrue(wait_for(lambda: self.alarm_state() == "DISARMED", timeout=3))
+            self.assertTrue(self.store.link()[0])
 
     def test_sync_catches_a_change_that_was_never_pushed(self) -> None:
         alarm, the_link = self.start_alarm(push=False)
