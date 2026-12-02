@@ -105,7 +105,8 @@ function drawChecks(list, control) {
       link.href = "/api/v1/elevations/" + j.id + "/" + name;
       link.target = "_blank";
       link.textContent = label;
-      extra.append(document.createElement("br"), link);
+      if (extra.childNodes.length) extra.append(document.createElement("br"));
+      extra.append(link);
     }
   });
 }
