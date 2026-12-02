@@ -1,46 +1,56 @@
-"""runner for just the camera: one check, prints the result
+"""runner for just the camera: turns it on, watches for a person, then saves a clip
 
 (documentation in this file was made with the help of AI)
 
     cd src
-    python3 test_camera.py
+    python3 test_camera.py              # 15 s of watching, then a clip
+    python3 test_camera.py --seconds 60
 
-needs webcam + yolo model. a confirmed person is saved to detection.jpg here
+needs a camera + the yolo model. prints when it confirms a person. at the end it saves a
+clip (the last few seconds + 4 more) to clips/ and the photo to detection.jpg here
 (test_notif.py and test_dashboard.py use it).
 """
 
-import threading
+import argparse
+import time
 from pathlib import Path
 
-from camera import Camera, CHECK_DURATION
-
-WEBCAM_OPEN_TIME = 4 # same slack as alarm.py's TIME_FOR_VERIFY
+from camera import Camera
 
 
 def main() -> None:
-    done = threading.Event()
-
-    def report(message: str) -> None:
-        print(message)
-        done.set()
+    parser = argparse.ArgumentParser(description="the camera on its own")
+    parser.add_argument("--seconds", type=float, default=15, help="how long to watch before the clip")
+    args = parser.parse_args()
 
     camera = Camera(
-        on_confirm=lambda: report("CONFIRM: person detected"),
-        on_clear=lambda: report("CLEAR: no person detected"),
-        on_error=lambda message: report(f"ERROR: {message}"),
+        on_person=lambda: print("PERSON: confirmed someone", flush=True),
+        on_error=lambda message: print(f"ERROR: {message}", flush=True),
     )
     try:
-        print("Checking...", flush=True)
-        camera.activate()
-        if not done.wait(CHECK_DURATION + WEBCAM_OPEN_TIME):
-            print("No result")
-    finally:
-        camera.deactivate()
+        print("Opening the camera...", flush=True)
+        camera.start()
+        began = time.monotonic()
+        while not camera.working and time.monotonic() - began < 10:
+            time.sleep(0.2)
+        print(f"Watching for {args.seconds:g} s", flush=True)
+        end = time.monotonic() + args.seconds
+        while time.monotonic() < end:
+            camera.watch(fresh=False) # again after each person, so every one gets printed
+            time.sleep(0.5)
 
-    image = camera.last_image()
-    if image is not None:
-        Path("detection.jpg").write_bytes(image)
-        print("Saved detection.jpg")
+        print("Recording a clip...", flush=True)
+        clip = camera.record(4)
+        if clip.wait(10):
+            print(f"Saved {clip.path} ({clip.pre:.1f} s from before)")
+        else:
+            print(f"No clip: {clip.error}")
+        photo = camera.photo()
+        if photo is not None:
+            Path("detection.jpg").write_bytes(photo)
+            print("Saved detection.jpg" + (" (a person)" if camera.saw_person(began) else " (nobody seen)"))
+    finally:
+        camera.stop()
 
 
 if __name__ == "__main__":

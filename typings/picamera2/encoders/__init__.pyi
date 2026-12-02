@@ -1,0 +1,3 @@
+# minimal stubs for the parts of picamera2 we use
+class H264Encoder:
+    def __init__(self, bitrate: int | None = ..., repeat: bool = ..., iperiod: int | None = ...) -> None: ...

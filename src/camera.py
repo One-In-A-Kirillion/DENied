@@ -1,19 +1,32 @@
-"""Person detection for the alarm, using the pi camera (or a webcam, see picam.py) and the YOLO11n detect model (ONNX Runtime).
+"""the alarm's camera: on the whole time the alarm is armed, keeps the last few seconds of
+video, and looks for people with the small yolo model (yolo11n at 320 px, fast enough for the pi 4)
 
-    camera = Camera(on_confirm=..., on_clear=..., on_error=...)
-    camera.activate()     # returns immediately; checks in a background thread
-    camera.deactivate()   # stops checking and releases the camera
-    camera.last_image()   # JPEG bytes of the confirmed person, or None
+    camera = Camera(on_person=..., on_error=...)
+    camera.start()             # camera on: video buffer + detector. returns immediately
+    camera.watch(fresh=True)   # call on_person() once, when someone is confirmed
+    camera.unwatch()
+    camera.saw_person(since)   # confirmed someone since then (time.monotonic())? the alarm's own answer
+    camera.photo()             # JPEG: the newest confirmed person with boxes, else what it sees now
+    clip = camera.record(4)    # mp4 of the last few seconds + 4 more. clip.wait(), then clip.path
+    camera.stop()              # camera off
 
-Each activation calls at most one of on_confirm(), on_clear() or on_error().
+the detector reads small frames at DETECT_FPS. yolo is the slow part (about 150 ms a frame on
+the pi 4), so it only runs when something moved (at most every MOVING_CHECK s), or every
+IDLE_CHECK s anyway (someone standing very still). FRAMES_TO_CONFIRM checks in a row with a
+person = confirmed. with nothing moving the whole camera takes about 21% of one core.
 
-If a check can't be done (camera won't open, too few frames, crash) it never
-confirms. It prints the problem and calls on_error(message). No alert.
+watch(fresh=True), just after arming: whoever armed it may still be in view, so it waits until
+it has seen nobody for EMPTY_ROOM s before it starts looking. same idea as the thermal
+sensor's quiet look. fresh=False (re-armed after an alert) looks right away.
+
+if the camera can't be opened or stops giving frames it says so once through on_error(message),
+and nothing is ever confirmed. no alert comes from a broken camera, the thermal sensor still works.
 
 To try it on its own (needs a camera): python3 test_camera.py
 """
 
-import os
+from __future__ import annotations
+
 import threading
 import time
 from collections.abc import Callable
@@ -21,210 +34,262 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 from cv2.typing import MatLike
 
-from picam import Capture, open_capture
+from detect import MODELS, PERSON, Detection, Detector, draw, jpeg
+from picam import Source, open_source
 
-# (x1, y1, x2, y2, score) of one person, in the coordinates of the frame we passed in
-Detection = tuple[float, float, float, float, float]
-
-# the exported yolo11n detect model (made from yolo11n.pt at 320px, see README)
-MODEL_PATH = Path(__file__).resolve().parent.parent / "camera_detection" / "yolo11n.onnx"
+MODEL_PATH = MODELS / "yolo11n.onnx" # exported from yolo11n.pt at 320 px, see README
+IMAGE_SIZE = 320 # smaller is faster; larger detects people farther away
 CAMERA_INDEX = 0
-MIN_CONFIDENCE = 0.5     # how sure the model must be that it sees a person
-IOU_THRESHOLD = 0.45     # boxes overlapping more than this count as the same person
-# cpu threads for the model. set explicitly: leaving it to onnxruntime was 5x slower here.
-# the pi 4 has 4 cores, so 4 is the max worth using on the pi.
-THREADS = max(1, min(4, os.cpu_count() or 1))
-FRAMES_TO_CONFIRM = 2    # frames in a row with a person before confirming
-CHECK_DURATION = 8.0     # seconds of looking, after the camera opens (alarm.py builds TIME_FOR_VERIFY from it)
-IMAGE_SIZE = 320         # smaller is faster; larger detects people farther away
+DETECT_FPS = 5 # small frames looked at per second (most only get the cheap motion check)
+IDLE_CHECK = 5.0 # s: run yolo at least this often even with nothing moving. every 2 s cost 50% more cpu
+MOVING_CHECK = 0.33 # s: and at most this often while something moves (about 150 ms each on the pi 4)
+FRAMES_TO_CONFIRM = 2 # yolo checks in a row with a person before it counts
+EMPTY_ROOM = 3.0 # s of nobody before a fresh watch() starts looking
+MOTION_PIXELS = 0.004 # fraction of the (tiny) frame that has to change to count as movement
+MOTION_LEVEL = 18 # how much (0-255) a pixel has to change
+FAILS_BEFORE_REPORT = 10 # bad frames in a row before it's called broken
+
+CLIPS_DIR = Path(__file__).resolve().parent.parent / "clips" # gitignored
+KEEP_CLIPS = 20 # the alarm's own copies, in case the server never got them
 
 
-def _draw(frame: MatLike, detections: list[Detection]) -> MatLike:
-    """A copy of the frame with a box and score drawn on each person (the photo we send)."""
-    img = frame.copy()
-    for x1, y1, x2, y2, score in detections:
-        cv2.rectangle(img, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
-        cv2.putText(img, f"person {score:.2f}", (int(x1), max(15, int(y1) - 5)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-    return img
+class Clip:
+    """one recording. path is ready once wait() returns True."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.pre = 0.0 # seconds of it from before record() was called
+        self.error = ""
+        self._done = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """True once the clip is finished and good."""
+        return self._done.wait(timeout) and not self.error
+
+    def finish(self, error: str = "") -> None:
+        self.error = error
+        self._done.set()
 
 
 class Camera:
     def __init__(
         self,
-        on_confirm: Callable[[], None],
-        on_clear: Callable[[], None],
-        index: int = CAMERA_INDEX,
-        model_path: Path | str = MODEL_PATH,
+        on_person: Callable[[], None],
         on_error: Callable[[str], None] | None = None,
+        source: Source | None = None,
+        detector: Detector | None = None,
     ) -> None:
-        self.on_confirm = on_confirm
-        self.on_clear = on_clear
-        self.on_error = on_error # includes message
-        self.index = index
+        self.on_person = on_person
+        self.on_error = on_error
+        self.detector = detector or Detector(MODEL_PATH, IMAGE_SIZE)
+        self._source = source or open_source(CAMERA_INDEX)
 
         self._lock = threading.Lock()
-        self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._image: bytes | None = None
-
-        if not Path(model_path).is_file():
-            raise FileNotFoundError(f"Camera: model not found at {model_path}")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = THREADS
-        options.inter_op_num_threads = 1
-        options.log_severity_level = 3   # quiet the thread-affinity chatter on some machines
-        self._session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
-        self._input = self._session.get_inputs()[0].name
-        # The first prediction is slow, so do it now instead of during an intrusion.
-        self._detect(np.zeros((480, 640, 3), dtype=np.uint8))
-
-        # Open the camera once now: this fails early if it is missing, and lets
-        # macOS ask for camera permission from the main thread.
-        # (the pi camera if there is one, otherwise the webcam, see picam.py)
-        try:
-            capture = open_capture(index)
-        except Exception as err:
-            raise RuntimeError(f"Camera: could not open camera {index} ({err})") from err
-        opened = capture.isOpened()
-        capture.release()
-        if not opened:
-            raise RuntimeError(f"Camera: could not open camera {index}")
-
-    def activate(self) -> None:
-        """Start one check in the background."""
-        if self._thread is not None and self._thread.is_alive():
-            if not self._stop.is_set():
-                return  # already checking
-            self._thread.join(timeout=2)
-            if self._thread.is_alive():
-                # fresh Event: the old check's one is set, and _fail() skips stopped checks
-                self._fail(threading.Event(), "previous check is still stopping")
-                return
-
-        with self._lock:
-            self._image = None
         self._stop = threading.Event()
-        self._thread = threading.Thread(
-            target=self._run, args=(self._stop,), name="camera", daemon=True
-        )
-        self._thread.start()
+        self._ready = False # frames are flowing
+        self._clip: Clip | None = None
+        self._watching = False
+        self._live = False # watching, and (for a fresh watch) the room has been seen empty
+        self._watch_start = 0.0
+        self._last_person = -1e9 # last check that saw anyone (monotonic)
+        self._seen_at = -1e9 # last confirmed person (monotonic)
+        self._photo: bytes | None = None
+        self._problem = "" # last reported, so each is said once
+        CLIPS_DIR.mkdir(exist_ok=True)
 
-    def deactivate(self) -> None:
-        """Stop checking. No callbacks from this check happen after this returns."""
+    # ------------------------------------------------------------ what alarm.py calls
+
+    def start(self) -> None:
+        """camera on. returns right away (opening it takes about a second)."""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop = threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._stop,), name="camera", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        """camera off. no on_person() after this returns."""
         with self._lock:
             self._stop.set()
-        if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join(timeout=2)
+            self._watching = False
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
 
-    def last_image(self) -> bytes | None:
-        """JPEG bytes from the most recent confirmation, kept until the next activate()."""
+    def watch(self, fresh: bool) -> None:
         with self._lock:
-            return self._image
+            self._watching = True
+            self._live = not fresh # fresh: wait for an empty room first
+            self._watch_start = time.monotonic()
 
-    def _detect(self, frame: MatLike) -> list[Detection]:
-        """Finds the people in one frame. Returns boxes in the frame's own coordinates."""
-        # letterbox: scale the frame to fit IMAGE_SIZE without stretching it
-        h, w = frame.shape[:2]
-        scale = IMAGE_SIZE / max(h, w)
-        nw, nh = round(w * scale), round(h * scale)
-        px, py = (IMAGE_SIZE - nw) // 2, (IMAGE_SIZE - nh) // 2
-        canvas = np.full((IMAGE_SIZE, IMAGE_SIZE, 3), 114, np.uint8)
-        canvas[py:py + nh, px:px + nw] = cv2.resize(frame, (nw, nh))
-        blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+    def unwatch(self) -> None:
+        with self._lock:
+            self._watching = False
 
-        # output is (84, N): centre x, centre y, width, height, then 80 class scores.
-        # class 0 is person.
-        out = self._session.run(None, {self._input: blob})[0][0]
-        scores = out[4]
-        keep = scores >= MIN_CONFIDENCE
-        if not keep.any():
-            return []
-        cx, cy, bw, bh = out[0][keep], out[1][keep], out[2][keep], out[3][keep]
-        kept_scores = scores[keep]
-        boxes = [[float(x - bw_ / 2), float(y - bh_ / 2), float(bw_), float(bh_)]
-                 for x, y, bw_, bh_ in zip(cx, cy, bw, bh)]   # NMSBoxes wants x, y, w, h
+    def saw_person(self, since: float) -> bool:
+        with self._lock:
+            return self._seen_at >= since
 
-        # remove duplicate boxes around the same person
-        chosen = cv2.dnn.NMSBoxes(boxes, kept_scores.tolist(), MIN_CONFIDENCE, IOU_THRESHOLD)
-        detections: list[Detection] = []
-        for i in (int(j) for j in np.array(chosen).reshape(-1)):
-            x, y, bw_, bh_ = boxes[i]
-            detections.append((
-                (x - px) / scale, (y - py) / scale,
-                (x + bw_ - px) / scale, (y + bh_ - py) / scale,
-                float(kept_scores[i]),
-            ))
-        return detections
+    @property
+    def working(self) -> bool:
+        with self._lock:
+            return self._ready and not self._problem
+
+    def photo(self) -> bytes | None:
+        """the newest confirmed person (with boxes) if there is one, otherwise what it sees now."""
+        with self._lock:
+            if self._photo is not None:
+                return self._photo
+        try:
+            frame = self._source.big() if self._ready else None
+        except Exception:
+            return None
+        return None if frame is None else jpeg(frame)
+
+    def forget_photo(self) -> None:
+        """the next photo() shows what's there now. called when a new check starts."""
+        with self._lock:
+            self._photo = None
+
+    def record(self, after: float) -> Clip:
+        """starts a clip: what's buffered (a few seconds) plus `after` more seconds."""
+        clip = Clip(CLIPS_DIR / time.strftime("clip-%Y%m%d-%H%M%S.mp4"))
+        with self._lock:
+            if not self._ready:
+                clip.finish("camera isn't running")
+                return clip
+            if self._clip is not None:
+                clip.finish("already recording")
+                return clip
+            self._clip = clip
+        try:
+            clip.pre = self._source.start_clip(clip.path)
+        except Exception as err:
+            with self._lock:
+                self._clip = None
+            clip.finish(f"couldn't start the clip ({err})")
+            return clip
+        threading.Thread(target=self._end_clip, args=(clip, after), name="clip", daemon=True).start()
+        return clip
+
+    # ------------------------------------------------------------ background
+
+    def _end_clip(self, clip: Clip, after: float) -> None:
+        self._stop.wait(after) # camera off early = a shorter clip, still a clip
+        error = ""
+        try:
+            self._source.end_clip()
+        except Exception as err:
+            error = f"couldn't finish the clip ({err})"
+        with self._lock:
+            self._clip = None
+        if not error and (not clip.path.is_file() or clip.path.stat().st_size == 0):
+            error = "the clip came out empty"
+        clip.finish(error)
+        self._prune()
 
     def _run(self, stop: threading.Event) -> None:
-        capture: Capture | None = None
         try:
-            capture = open_capture(self.index)
-            if not capture.isOpened():
-                self._fail(stop, f"could not open camera {self.index}")
-                return
-
-            deadline = time.monotonic() + CHECK_DURATION
-            frames_checked = 0
-            frames_in_a_row = 0
-            saw_person = False
-
-            while not stop.is_set() and time.monotonic() < deadline:
-                ok, frame = capture.read()
-                if not ok:
-                    stop.wait(0.05)
-                    continue
-
-                small = cv2.resize(frame, (640, 480))
-                detections = self._detect(small)
-                frames_checked += 1
-
-                if not detections:
-                    frames_in_a_row = 0
-                    continue
-
-                saw_person = True
-                frames_in_a_row += 1
-                if frames_in_a_row >= FRAMES_TO_CONFIRM:
-                    encoded, jpeg = cv2.imencode(".jpg", _draw(small, detections))
-                    image = jpeg.tobytes() if encoded else None
-                    self._report(stop, self.on_confirm, image)
-                    return
-
-            # Only say "clear" if enough frames were checked and none had a person.
-            # Otherwise stay quiet and let the alarm's own timeout decide.
-            if frames_checked >= FRAMES_TO_CONFIRM and not saw_person:
-                self._report(stop, self.on_clear)
-            elif frames_checked < FRAMES_TO_CONFIRM:
-                # camera not delivering or model too slow
-                self._fail(stop, f"only got {frames_checked} frame(s) in {CHECK_DURATION:.0f}s, "
-                                 "so nobody could be verified")
+            self._source.start()
         except Exception as err:
-            self._fail(stop, f"check crashed ({err})")
-        finally:
-            if capture is not None:
-                capture.release()
+            self._report(f"Camera could not start ({err})")
+            return
+        previous: MatLike | None = None
+        last_check = 0.0
+        in_a_row = 0
+        fails = 0
+        try:
+            while not stop.is_set():
+                began = time.monotonic()
+                try:
+                    frame = self._source.small()
+                except Exception as err:
+                    frame = None
+                    print(f"Camera: frame failed ({err})")
+                if frame is None:
+                    fails += 1
+                    if fails == FAILS_BEFORE_REPORT:
+                        self._report("Camera stopped giving frames")
+                    stop.wait(0.2)
+                    continue
+                if fails or not self._ready:
+                    fails = 0
+                    with self._lock:
+                        self._ready = True
+                        self._problem = ""
 
-    # check couldn't be done: print + on_error. skipped if stopped. never confirms
-    def _fail(self, stop: threading.Event, message: str) -> None:
-        with self._lock:
-            if stop.is_set():
-                return
-            print(f"Camera: {message}")
-            if self.on_error is None:
-                return
+                moved, previous = _moved(previous, frame)
+                since = began - last_check
+                if (moved and since >= MOVING_CHECK) or since >= IDLE_CHECK:
+                    last_check = began
+                    people = [d for d in self.detector.detect(frame) if d.cls == PERSON]
+                    in_a_row = in_a_row + 1 if people else 0
+                    with self._lock:
+                        if people:
+                            self._last_person = began
+                        # a fresh watch goes live on a check that finds nobody, EMPTY_ROOM s
+                        # after it started and after the last person it saw
+                        elif self._watching and not self._live and \
+                                began - max(self._watch_start, self._last_person) >= EMPTY_ROOM:
+                            self._live = True
+                    if in_a_row >= FRAMES_TO_CONFIRM:
+                        self._confirmed(frame, people)
+                stop.wait(max(0.0, 1 / DETECT_FPS - (time.monotonic() - began)))
+        except Exception as err: # a dead thread would leave the camera on and blind
+            self._report(f"Camera crashed ({err})")
+        finally:
+            with self._lock:
+                self._ready = False
             try:
-                self.on_error(f"Camera could not verify: {message}")
+                self._source.end_clip()
+                self._source.stop()
+            except Exception as err:
+                print(f"Camera: couldn't close it ({err})")
+
+    def _confirmed(self, small: MatLike, people: list[Detection]) -> None:
+        now = time.monotonic()
+        try:
+            big = self._source.big()
+        except Exception:
+            big = None
+        frame, scale = (big, big.shape[1] / small.shape[1]) if big is not None else (small, 1.0)
+        photo = jpeg(draw(frame, people, scale))
+        with self._lock:
+            self._seen_at = now
+            if photo is not None:
+                self._photo = photo
+            fire = self._watching and self._live
+            if fire:
+                self._watching = False # once per watch()
+        if fire:
+            self.on_person()
+
+    def _report(self, message: str) -> None:
+        with self._lock:
+            if message == self._problem:
+                return
+            self._problem = message
+        print(message)
+        if self.on_error is not None:
+            try:
+                self.on_error(message)
             except Exception as err:
                 print(f"Camera: on_error failed ({err})")
 
-    def _report(self, stop: threading.Event, callback: Callable[[], None], image: bytes | None = None) -> None:
-        with self._lock:
-            if stop.is_set():
-                return
-            self._image = image
-            callback()
+    def _prune(self) -> None:
+        clips = sorted(CLIPS_DIR.glob("clip-*.mp4"))
+        for old in clips[:-KEEP_CLIPS]:
+            old.unlink(missing_ok=True)
+
+
+def _moved(previous: MatLike | None, frame: MatLike) -> tuple[bool, MatLike]:
+    """cheap motion check on a tiny blurred grey copy. returns (moved, the copy for next time)."""
+    tiny = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(frame, (80, 45)), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    if previous is None:
+        return False, tiny
+    changed = np.count_nonzero(cv2.absdiff(tiny, previous) > MOTION_LEVEL)
+    return bool(changed > MOTION_PIXELS * tiny.size), tiny

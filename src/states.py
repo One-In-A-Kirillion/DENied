@@ -20,10 +20,10 @@ class Event(Enum):
     RFID_REMOVE = auto() # card removed from allowed list
     DASHBOARD_ARM = auto() # arm button on the dashboard
     DASHBOARD_DISARM = auto() # disarm button on the dashboard
-    TRIP = auto()
-    CONFIRM = auto()
-    CLEAR = auto()
-    CAMERA_ERROR = auto() # camera check couldn't be done
+    TRIP = auto() # thermal sensor: something warm moved
+    PERSON = auto() # camera: confirmed a person (while armed and watching)
+    VERDICT = auto() # the check of a trigger finished (the result is on alarm.check)
+    LATE_VERDICT = auto() # the server's verdict came after the alarm gave up waiting
     TIMEOUT = auto()
 
     # hypothetical, for if we make rfid devices modifiable

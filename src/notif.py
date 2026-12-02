@@ -3,6 +3,8 @@
     notifier = Notifier()
     notifier.send("Intruder detected", image)   # phone alert + dashboard, returns immediately
     notifier.log("Armed by schedule")           # dashboard only, no phone alert
+    notifier.keep_photo(image)                  # dashboard's "last photo" only
+    notifier.on_change = ...                    # called after every new entry (link.py pushes it)
 
 `image` is JPEG bytes (what Camera.last_image() returns) or None.
 send() never blocks: the network call runs in a background thread, so a slow
@@ -29,6 +31,7 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import Literal, TypedDict
 
 import requests
@@ -79,6 +82,9 @@ class Notifier:
         self.last_image: bytes | None = None
         self.last_image_time: float | None = None
 
+        # called (from whatever thread added it) after every new history entry
+        self.on_change: Callable[[], None] | None = None
+
         if self.topic == DEFAULT_TOPIC:
             print("Notifier: NTFY_TOPIC is not set, so nothing will be sent. Set it to a long random string.")
 
@@ -108,9 +114,19 @@ class Notifier:
             "kind": "info",
         })
 
+    def keep_photo(self, image: bytes) -> None:
+        """Show a photo on the dashboard without sending it (someone else notified)."""
+        self.last_image = image
+        self.last_image_time = time.time()
+
     def _record(self, entry: Entry) -> None:
         with self._lock:
             self.history.append(entry)
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception as err: # the log entry is what matters, not who hears about it
+                print(f"Notifier: on_change failed ({err})")
 
     def recent(self, count: int = 10) -> list[Entry]:
         """The newest `count` entries, newest first (safe to call from any thread)."""
