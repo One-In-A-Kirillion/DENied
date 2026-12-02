@@ -1,6 +1,6 @@
 {
-  "include": ["src", "server"],
-  "extraPaths": ["src", "server"],
+  "include": ["src", "server", "helper"],
+  "extraPaths": ["src", "server", "helper"],
   "stubPath": "typings",
   "typeCheckingMode": "strict",
   "reportMissingModuleSource": "none"
