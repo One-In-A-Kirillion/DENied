@@ -52,12 +52,13 @@ MODEL = Path(os.environ.get("HELPER_MODEL", str(HERE / "models" / "yolo11x.onnx"
 VLM = os.environ.get("HELPER_VLM", "qwen3-vl:4b-instruct")
 FRAMES_GPU, FRAMES_CPU = 24, 8
 MARGIN = 0.5 # s kept back from the server's budget, for the answer to get there
+VLM_RESERVE = 2.0 # s of the budget kept for the description (when there's a vision model)
 MAX_CLIP = 32 * 1024 * 1024
 
 
 class Analyzer(Protocol):
     device: str
-    def analyze(self, clip: Path, pre: float) -> Analysis: ...
+    def analyze(self, clip: Path, pre: float, until: float | None = None) -> Analysis: ...
 
 
 class Describes(Protocol):
@@ -97,8 +98,10 @@ def create_app(checker: Analyzer, describer: Describes | None, detector_name: st
             with tempfile.NamedTemporaryFile(suffix=".mp4") as clip:
                 clip.write(request.get_data())
                 clip.flush()
+                # stop checking frames in time to describe what was found, and answer in budget
+                reserve = VLM_RESERVE if describer is not None and describer.ready else 0.0
                 try:
-                    found = checker.analyze(Path(clip.name), pre)
+                    found = checker.analyze(Path(clip.name), pre, until=began + budget - MARGIN - reserve)
                 except OSError as err:
                     return jsonify(error=f"couldn't read the clip ({err})"), 422
             verdict = found.verdict

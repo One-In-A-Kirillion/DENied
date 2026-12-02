@@ -66,7 +66,9 @@ class ClipChecker:
         found = self.analyze(clip, pre)
         return found.verdict, found.photo
 
-    def analyze(self, clip: Path, pre: float) -> Analysis:
+    def analyze(self, clip: Path, pre: float, until: float | None = None) -> Analysis:
+        """until: time.monotonic() to stop by. frames not checked by then are skipped (the
+        verdict counts what was checked), so a slow machine still answers in time."""
         began = time.monotonic()
         # about a quarter of them from before the trigger (2 of 8, 6 of 24)
         frames = read_frames(clip, pre, self.frames, max(1, round(self.frames * BEFORE_TRIGGER / CHECK_FRAMES)))
@@ -77,7 +79,11 @@ class ClipChecker:
         best_other: tuple[float, MatLike, list[Detection]] | None = None
         person_frames = 0
         seen: dict[str, int] = {} # other things -> how many frames
+        checked = 0
         for frame in frames:
+            if until is not None and checked and time.monotonic() >= until:
+                break
+            checked += 1
             found = self.detector.detect(frame)
             people = [d for d in found if d.cls == PERSON]
             if people:
@@ -92,6 +98,7 @@ class ClipChecker:
         best = best_people[0] if best_people else 0.0
         intruder = person_frames >= MIN_PERSON_FRAMES or best >= SURE
         pets = sorted(name for name in seen if name in PET_NAMES)
+        frames = frames[:checked]
         if intruder:
             description = f"Person in {person_frames} of {len(frames)} frames (best {best:.0%})."
             if pets:

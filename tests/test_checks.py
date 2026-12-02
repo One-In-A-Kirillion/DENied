@@ -243,6 +243,29 @@ class ClipCheckTests(unittest.TestCase):
         self.assertIsNotNone(photo)
         return verdict
 
+    def test_slow_detector_stops_in_time(self) -> None:
+        class Slow:
+            name = "slow"
+
+            def __init__(self) -> None:
+                self.runs = 0
+
+            def detect(self, frame: Any) -> list[Detection]:
+                self.runs += 1
+                time.sleep(0.1)
+                return [Detection(0, 0, 10, 10, 0.9, PERSON)]
+
+        checker = inference.ClipChecker.__new__(inference.ClipChecker)
+        checker.detector = Slow()   # type: ignore[assignment]
+        checker.device, checker.frames = "test", inference.CHECK_FRAMES
+        began = time.monotonic()
+        found = checker.analyze(self.clip, pre=3.0, until=began + 0.25)
+        self.assertLess(time.monotonic() - began, 0.5)
+        self.assertEqual(found.verdict["frames"], checker.detector.runs)   # counts what was checked
+        self.assertLess(found.verdict["frames"], inference.CHECK_FRAMES)
+        self.assertTrue(found.verdict["intruder"])
+        self.assertIn(f"of {found.verdict['frames']} frames", found.verdict["description"])
+
     def test_verdict_rules(self) -> None:
         person = lambda score: Detection(0, 0, 10, 10, score, PERSON)   # noqa: E731
         dog = Detection(0, 0, 10, 10, 0.9, 16)

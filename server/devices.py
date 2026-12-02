@@ -18,7 +18,8 @@ looks at its health again. so with the laptop gone, at most one check pays for f
 
 the budget: a clip gets here about 4.2 s after the trigger, and the alarm waits 15 s
 (VERDICT_DEADLINE). a helper that fails at the last moment + our own check has to fit in
-that: 4.2 + 6 + 4.5 < 15. raise both together.
+that: 4.2 + 5 + 4.5 = 13.7 < 15. (with 6 s it was 14.6 s, measured: too close.) raise both
+together.
 
 helpers are a list on purpose: a friend's machine is just another name=url.
 """
@@ -37,7 +38,7 @@ import requests
 
 from inference import Verdict
 
-FORWARD_BUDGET = 6.0 # s a helper gets for one check
+FORWARD_BUDGET = 5.0 # s a helper gets for one check
 HEALTH_TIMEOUT = 2.0 # s per helper per health check (on the sync thread, never on a check)
 SETTINGS = ("auto", "server")
 

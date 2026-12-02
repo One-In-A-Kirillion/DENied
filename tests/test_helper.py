@@ -68,7 +68,8 @@ class FakeAnalyzer:
         self.device = device
         self.fail = False
 
-    def analyze(self, clip: Path, pre: float) -> inference.Analysis:
+    def analyze(self, clip: Path, pre: float, until: float | None = None) -> inference.Analysis:
+        self.until = until
         time.sleep(self.delay)
         if self.fail:
             raise OSError("no frames in the clip")
@@ -264,6 +265,19 @@ class HelperTests(unittest.TestCase):
         self.assertLessEqual(describer.timeouts[0], 2.0 - helper.MARGIN - 0.3 + 0.05)
         self.assertTrue(answer["verdict"]["intruder"])  # the verdict still comes
         self.assertEqual(answer["verdict"]["model"], "yolo11x")
+
+    def test_frames_stop_in_time_for_the_description(self) -> None:
+        analyzer = FakeAnalyzer()
+        client = helper.create_app(analyzer, FakeDescriber(), "yolo11x", gpu=True).test_client()
+        began = time.monotonic()
+        self.post(client, budget=5.0)
+        assert analyzer.until is not None
+        self.assertAlmostEqual(analyzer.until - began, 5.0 - helper.MARGIN - helper.VLM_RESERVE, delta=0.2)
+        plain = FakeAnalyzer()
+        helper.create_app(plain, None, "yolo11x", gpu=True).test_client().post(
+            "/api/v1/jobs", data=b"mp4", content_type="video/mp4", headers={"X-Job": '{"budget": 5}'})
+        assert plain.until is not None
+        self.assertAlmostEqual(plain.until - time.monotonic(), 5.0 - helper.MARGIN, delta=0.3)   # no vlm, no reserve
 
     def test_one_check_at_a_time(self) -> None:
         client = helper.create_app(FakeAnalyzer(delay=0.5), None, "yolo11x", gpu=False).test_client()

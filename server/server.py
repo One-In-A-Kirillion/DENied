@@ -23,7 +23,7 @@ settings, all optional (environment variables, or Environment= in the service):
     INFERENCE_DEVICES  helpers that can check clips for us, name=url, comma separated, in
                    order of preference. e.g. fedoravon=http://fedoravon:5070. default none
     INFERENCE_DEVICE   auto | server | <a name from the list>. default auto (see devices.py)
-    FORWARD_BUDGET s a helper gets for one check     default 6
+    FORWARD_BUDGET s a helper gets for one check     default 5
     NTFY_TOPIC etc.  phone notifications, same as the alarm's (see notif.py). the server
                    sends the intruder alert when its own check says so
 """
