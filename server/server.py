@@ -19,6 +19,9 @@ settings, all optional (environment variables, or Environment= in the service):
     PUBLIC_PORT    default 8055 (always on 127.0.0.1)
     SYNC_INTERVAL  s between checks on the alarm        default 60
     SERVER_DATA    the json file it saves to            default server/server.json
+    SERVER_CLIPS   folder for the alarm's clips + jobs  default server/clips
+    NTFY_TOPIC etc.  phone notifications, same as the alarm's (see notif.py). the server
+                   sends the intruder alert when its own check says so
 """
 
 from __future__ import annotations
@@ -28,6 +31,9 @@ import signal
 import threading
 from pathlib import Path
 
+from elevations import Elevations
+from inference import ClipChecker
+from notif import Notifier
 from store import Store
 from sync import Sync
 from tailnet import serve, tailscale_ips
@@ -42,6 +48,7 @@ CONTROL_PORT = int(os.environ.get("CONTROL_PORT", "5055"))
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "8055"))
 SYNC_INTERVAL = float(os.environ.get("SYNC_INTERVAL", "60"))
 DATA_FILE = Path(os.environ.get("SERVER_DATA", str(HERE / "server.json")))
+CLIPS_DIR = Path(os.environ.get("SERVER_CLIPS", str(HERE / "clips")))
 
 
 # `kill` / systemd stop (SIGTERM) should shut down the same way ctrl+c does
@@ -54,11 +61,15 @@ def main() -> None:
 
     store = Store(DATA_FILE)
     sync = Sync(store, SYSTEM_URL, SYNC_INTERVAL)
+    elevations = Elevations(CLIPS_DIR, ClipChecker(), Notifier())
     control_hosts = [h.strip() for h in CONTROL_HOST.split(",") if h.strip()]
 
     # public first: it never has to wait for tailscale
-    serve(create_app(store, sync, PAGE_DIR, control=False), ["127.0.0.1"], PUBLIC_PORT, "public")
-    serve(create_app(store, sync, PAGE_DIR, control=True), control_hosts or tailscale_ips, CONTROL_PORT, "control")
+    serve(create_app(store, sync, PAGE_DIR, control=False, elevations=elevations),
+          ["127.0.0.1"], PUBLIC_PORT, "public")
+    serve(create_app(store, sync, PAGE_DIR, control=True, elevations=elevations),
+          control_hosts or tailscale_ips, CONTROL_PORT, "control")
+    elevations.start()
     sync.start()
     print(f"Server: alarm at {SYSTEM_URL}, checking every {SYNC_INTERVAL:g} s")
 

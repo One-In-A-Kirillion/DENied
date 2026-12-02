@@ -63,10 +63,51 @@ async function refresh() {
   fill($("status"), rows);
   if (!reachable) $("status").rows[0].cells[1].className = "bad";
 
+  drawChecks(s.elevations || [], s.control);
+
   document.querySelectorAll(".control-only").forEach(el => { el.hidden = !s.control; });
   if (!s.control) return;
   fill($("notes"), ((alarm && alarm.log) || []).map(n => [when(n.time), n.message, n.kind === "info" ? "info" : n.ok ? "sent" : "FAILED"]));
   fill($("commands"), s.commands.map(c => [when(c.created), c.action, c.status]));
+}
+
+// each check of a trigger (see the server's elevations.py). the public side only gets
+// when, what, and the answer: no photos, clips or descriptions
+const WHO = {server: "server notified you", system: "the alarm notified you", cancelled: "called off"};
+function verdictText(j, control) {
+  if (j.status === "queued" || j.status === "checking") return "checking...";
+  if (j.status === "failed") return "check failed" + (control && j.error ? ": " + j.error : "");
+  if (j.status === "cancelled") return "called off";
+  const intruder = control ? j.verdict.intruder : j.intruder;
+  if (!control) return intruder ? "INTRUDER" : "no intruder";
+  const v = j.verdict;
+  return (intruder ? "INTRUDER. " : "No intruder. ") + v.description + " (" + v.device + ", " + v.model + ", " +
+    Math.round(j.finished - j.triggered) + " s" + (j.late ? ", late" : "") + ")";
+}
+
+function drawChecks(list, control) {
+  const table = $("checks");
+  table.innerHTML = "";
+  if (!list.length) table.insertRow().insertCell().textContent = "None";
+  list.forEach(j => {
+    const row = table.insertRow();
+    row.insertCell().textContent = when(j.triggered);
+    row.insertCell().textContent = j.trigger === "thermal" ? "thermal" : j.trigger === "camera" ? "camera" : j.trigger;
+    const result = row.insertCell();
+    result.textContent = verdictText(j, control);
+    if (j.status === "done" && (control ? j.verdict.intruder : j.intruder)) result.className = "bad";
+    if (!control) return;
+    const extra = row.insertCell();
+    extra.textContent = WHO[j.claim] || "";
+    for (const [name, label] of [["photo.jpg", "photo"], ["clip.mp4", "clip"]]) {
+      if (name === "photo.jpg" && j.status !== "done") continue;
+      const link = document.createElement("a");
+      link.href = "/api/v1/elevations/" + j.id + "/" + name;
+      link.target = "_blank";
+      link.textContent = label;
+      extra.append(document.createElement("br"), link);
+    }
+  });
 }
 
 $("toggle").onclick = async () => {

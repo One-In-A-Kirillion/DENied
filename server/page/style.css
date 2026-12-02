@@ -22,3 +22,4 @@ table{width:100%;border-collapse:collapse;font:.8rem var(--mono)}
 td{padding:4px 6px;border-bottom:1px solid var(--faint);vertical-align:top}
 td:first-child{white-space:nowrap}
 .bad{color:var(--red);font-weight:600}
+a{color:var(--ink)}

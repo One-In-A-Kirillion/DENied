@@ -23,12 +23,13 @@ a file). thread safe: the web server and the sync thread both use it.
 from __future__ import annotations
 
 import copy
-import json
 import secrets
 import threading
 import time
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
+
+import jsonfile
 
 COMMAND_TTL = 600 # s a command waits for the alarm before it's dropped
 RECENT_COMMANDS = 10 # finished commands kept, for the dashboard
@@ -202,36 +203,25 @@ class Store:
 
     def _load(self) -> Saved:
         empty: Saved = {"alarm": None, "last_seen": None, "commands": []}
+        data = jsonfile.load(self._path)
+        if data is None:
+            return empty # first run (or a broken file, set aside)
         try:
-            data = json.loads(self._path.read_text())
             alarm = data["alarm"]
-            saved: Saved = {
+            return {
                 "alarm": None if alarm is None else check_state(alarm),
                 "last_seen": None if data["last_seen"] is None else float(data["last_seen"]),
                 "commands": [_check_command(c) for c in data["commands"]],
             }
-            return saved
-        except FileNotFoundError:
-            return empty # first run
-        except (OSError, ValueError, TypeError, KeyError) as err:
-            # start empty, but keep the old file: the next save would overwrite it
-            print(f"Store: can't use {self._path.name} ({err}), starting empty")
-            try:
-                self._path.replace(self._path.with_suffix(".json.bad"))
-            except OSError:
-                pass
+        except (ValueError, TypeError, KeyError) as err:
+            jsonfile.set_aside(self._path, err)
             return empty
 
     # call with the lock held. a failed save is printed, not raised: the server keeps
     # working from memory, and the alarm is the one in charge of its state anyway
     def _save(self) -> None:
         data: Saved = {"alarm": self._alarm, "last_seen": self._last_seen, "commands": self._commands}
-        tmp = self._path.with_suffix(".tmp")
-        try:
-            tmp.write_text(json.dumps(data, indent=2))
-            tmp.replace(self._path)
-        except OSError as err:
-            print(f"Store: couldn't save {self._path.name} ({err})")
+        jsonfile.save(self._path, data)
 
 
 def _check_command(raw: Any) -> Command:

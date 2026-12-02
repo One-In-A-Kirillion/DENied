@@ -126,9 +126,11 @@ def allowed_host(host: str) -> bool:
     return "." not in name or name.endswith(".ts.net")
 
 
-def guard(app: Flask) -> None:
+def guard(app: Flask, also: tuple[str, ...] = ()) -> None:
     """refuses requests that a web page in someone's browser could make on its own.
-    with no login, these are what stop a random site from disarming the alarm."""
+    with no login, these are what stop a random site from disarming the alarm.
+    also: content types a POST may have besides json (like "video/mp4"). a form on another
+    site can't send those either."""
 
     @app.before_request
     def tailnet_only() -> Response | None:
@@ -140,6 +142,6 @@ def guard(app: Flask) -> None:
             if origin is not None and urlsplit(origin).netloc.lower() != request.host.lower():
                 return Response("Cross-site request refused", 403)
             # a form on another site can't send json without asking first (cors), and we never say yes
-            if not request.is_json:
+            if not request.is_json and request.mimetype not in also:
                 return Response("Send JSON", 415)
         return None

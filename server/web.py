@@ -19,6 +19,13 @@ control app only:
     POST /api/v1/commands        {"action": "arm" | "disarm"}: queued, pushed in the
                                  background, answers 202 right away
     GET  /api/v1/commands/pending
+    POST /api/v1/elevations      a clip to check (body: the mp4, header X-Elevation: json
+                                 info). answers 202 and the job right away
+    GET  /api/v1/elevations/<id>                  the job (its verdict once there is one)
+    POST /api/v1/elevations/<id>/claim-fallback   the alarm gave up waiting: may it notify?
+    POST /api/v1/elevations/<id>/cancel           the alarm was disarmed: nobody notifies
+    GET  /api/v1/elevations/<id>/photo.jpg, clip.mp4
+(see elevations.py for how the checks and the notification claim work)
 
 the page is read from disk on every request, so it can be edited (or replaced) while
 the server runs. the server only depends on the api, never on what the page looks like.
@@ -26,28 +33,32 @@ the server runs. the server only depends on the api, never on what the page look
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, cast
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from flask.typing import ResponseReturnValue
 
+from elevations import Elevations, check_info
 from store import Store
 from sync import Sync
 from tailnet import guard
 
 MAX_BODY = 256 * 1024 # bytes. a state with a long log is a few kB
+MAX_CLIP = 32 * 1024 * 1024 # bytes. a 7 s 720p clip is about 1.5 MB
 
 
 def _body() -> Any:
     return request.get_json(silent=True)
 
 
-def create_app(store: Store, sync: Sync, page_dir: Path, control: bool) -> Flask:
+def create_app(store: Store, sync: Sync, page_dir: Path, control: bool,
+               elevations: Elevations | None = None) -> Flask:
     app = Flask(__name__, static_folder=None) # page/ is served by hand, below
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
     if control:
-        guard(app)
+        guard(app, also=("video/mp4",))
 
     @app.after_request
     def no_caching(response: Response) -> Response:
@@ -66,17 +77,24 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool) -> Flask
 
     @app.get("/api/v1/state")
     def get_state() -> ResponseReturnValue:
-        return jsonify(store.view(control))
+        view = store.view(control)
+        view["elevations"] = elevations.recent(control) if elevations is not None else []
+        return jsonify(view)
 
     if not control:
         return app
 
     @app.post("/api/v1/state")
     def post_state() -> ResponseReturnValue:
+        body = _body()
         try:
-            kept = store.offer_state(_body())
+            kept = store.offer_state(body)
         except ValueError as err:
             return jsonify(error=str(err)), 400
+        # checks the alarm had to notify for itself (it couldn't reach us to ask)
+        notified = cast("dict[str, Any]", body).get("notified")
+        if elevations is not None and isinstance(notified, list):
+            elevations.system_notified([str(n) for n in cast("list[Any]", notified)])
         # the alarm just showed it's up (it pushes when it starts too): a command that
         # couldn't reach it doesn't have to wait for the next sync
         if store.pending() is not None:
@@ -98,5 +116,50 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool) -> Flask
     def get_pending() -> ResponseReturnValue:
         command = store.pending()
         return jsonify([] if command is None else [command])
+
+    if elevations is None:
+        return app
+    jobs = elevations
+
+    @app.post("/api/v1/elevations")
+    def post_elevation() -> ResponseReturnValue:
+        request.max_content_length = MAX_CLIP
+        if request.mimetype != "video/mp4":
+            return jsonify(error="send the clip as video/mp4"), 415
+        try:
+            info = check_info(json.loads(request.headers.get("X-Elevation", "{}")))
+        except ValueError as err: # bad json is a ValueError too
+            return jsonify(error=str(err)), 400
+        try:
+            job = jobs.add(request.get_data(), info)
+        except ValueError as err:
+            return jsonify(error=str(err)), 400
+        except OSError as err:
+            return jsonify(error=f"couldn't save the clip ({err})"), 500
+        return jsonify(job), 202
+
+    @app.get("/api/v1/elevations/<job_id>")
+    def get_elevation(job_id: str) -> ResponseReturnValue:
+        job = jobs.view(job_id)
+        return (jsonify(job), 200) if job is not None else (jsonify(error="no such job"), 404)
+
+    @app.post("/api/v1/elevations/<job_id>/claim-fallback")
+    def claim_fallback(job_id: str) -> ResponseReturnValue:
+        granted, job = jobs.claim_fallback(job_id)
+        return jsonify(granted=granted, job=job)
+
+    @app.post("/api/v1/elevations/<job_id>/cancel")
+    def cancel_elevation(job_id: str) -> ResponseReturnValue:
+        job = jobs.cancel(job_id)
+        return (jsonify(job), 200) if job is not None else (jsonify(error="no such job"), 404)
+
+    @app.get("/api/v1/elevations/<job_id>/<any('photo.jpg', 'clip.mp4'):name>")
+    def elevation_file(job_id: str, name: str) -> ResponseReturnValue:
+        if jobs.view(job_id) is None: # also keeps job_id from being a path
+            abort(404)
+        path = jobs.photo_path(job_id) if name == "photo.jpg" else jobs.clip_path(job_id)
+        if not path.is_file():
+            abort(404)
+        return send_file(path, max_age=0)
 
     return app
