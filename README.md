@@ -5,10 +5,11 @@ and not stealing all ur money
 
 (heads up: this readme, along with some of the code, was written with the help of AI)
 
-it watches a room with a thermal sensor, double checks with a camera so a warm
-wall or a pet doesn't set it off, and if it really is a person it sets off a
-siren, blinks an led, and sends a photo to your phone. you arm/disarm it with an
-rfid card, a weekly schedule, or the web dashboard.
+it watches a room with a thermal sensor and a camera. when either one goes off, a clip
+from a few seconds before goes to a second pi (the dashboard server), whose bigger model
+double checks it, so a warm wall or a pet doesn't set it off. if it really is a person it
+sets off a siren, blinks an led, and sends a photo to your phone. you arm/disarm it with an
+rfid card, a weekly schedule, or the web dashboards.
 
 ## how it works
 
@@ -27,14 +28,32 @@ every input just drops an event in the queue and `AlarmSystem.run()` reads it.
 
 | state | what's going on | how it ends |
 |---|---|---|
-| DISARMED | nothing is watching | card / schedule / dashboard arms it |
-| ARMED | thermal sensor is on (10 s after you arm it, so you can walk away) | a trip goes to VERIFYING. card / schedule / dashboard disarms |
-| VERIFYING | camera looks for a person (12 s: 8 s of looking + a few to open the webcam) | person goes to ALERT, otherwise (or if the camera fails) back to armed/disarmed |
-| ALERT | siren + led on, phone notified with a photo (30 s) | goes to COOLDOWN. card / dashboard disarms |
+| DISARMED | nothing is watching, camera off | card / schedule / dashboard arms it |
+| ARMED | camera on. 5 s after you arm it (so you can walk away) the thermal sensor and the camera's person detector go live | a thermal trip or a person on camera goes to VERIFYING. card / schedule / dashboard disarms |
+| VERIFYING | the trigger gets checked by the dashboard server (see below), about 9 s | intruder goes to ALERT, otherwise back to armed/disarmed. card / dashboard disarms |
+| ALERT | siren + led on (30 s) | goes to COOLDOWN. card / dashboard disarms |
 | COOLDOWN | stays quiet so one intruder doesn't spam you (30 s) | back to armed/disarmed. card / dashboard disarms |
 
-the timings (`EXIT_DELAY`, `TIME_FOR_VERIFY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
-`TIME_FOR_VERIFY` is built from the camera's `CHECK_DURATION`, so change the camera's number and it follows.
+the timings (`EXIT_DELAY`, `ALERT_DURATION`, `COOLDOWN_DURATION`) are at the top of `src/alarm.py`.
+
+### the check (VERIFYING)
+
+1. the camera is on the whole time the alarm is armed, and keeps the last ~3 s of 720p video in memory (the
+   pi 4's hardware video encoder does it, so it's nearly free). on a trigger it records 4 s more, so the clip
+   shows the seconds *before* whatever set it off too
+2. the clip goes to pi-server, which runs a bigger model (yolo11s at 640 px) on 8 frames of it: intruder if
+   there's a person in at least 2 of them (or 1 very clear one). pets never count
+3. the answer comes about 9 s after the trigger (measured: 8.4 to 9.1 s, the model takes about 4.3 s of that).
+   if it's an intruder, **the server** sends the phone notification, with the best frame
+4. no answer by the deadline (`VERDICT_DEADLINE`, default 15 s), or the server can't be reached at all (then it
+   gives up after about 6 s): the alarm decides on its own and **it** notifies you instead
+   - its own camera saw someone: siren + urgent notification ("couldn't be double-checked")
+   - it didn't (only the thermal sensor tripped): no siren, just a normal heads-up notification
+5. if the server's answer comes later after all, the alarm still listens for it: "nobody" stops the siren with a
+   "false alarm after all" message, "intruder" after a heads-up sets it off with "confirmed after all"
+
+exactly one of the two sends each notification: the server keeps a "claim" for each check, and whoever takes it
+first notifies. disarming during a check calls it off on the server too.
 
 ## hardware: raspberry pi 4 (or 5? idk)
 
@@ -66,9 +85,9 @@ git pull
 
 don't commit `.venv` (it's specific to your machine). it's in `.gitignore`.
 
-the camera runs the yolo11n person detector through onnxruntime. the model is `camera_detection/yolo11n.onnx`
-and it's in git. it's a plain export of ultralytics' `yolo11n.pt` at 320px. torch isn't used at all, so there's no
-gpu stack to install.
+the camera runs the yolo11n detector through onnxruntime, and the dashboard server the bigger yolo11s. both models
+are in `camera_detection/` and in git: plain exports of ultralytics' `yolo11n.pt` at 320 px and `yolo11s.pt` at
+640 px (`yolo export model=yolo11s.pt format=onnx imgsz=640`). torch isn't used at all, so there's no gpu stack to install.
 
 if you add a package, put it in `requirements.txt` with its version so everyone else gets it too.
 
@@ -96,12 +115,19 @@ skipped on other machines.
 
 on the pi 4 (trixie) gpio goes through `lgpio` (from apt, `python3-lgpio`), because `RPi.GPIO`'s edge detection
 fails there. `setup.sh` gives the venv access to system packages when `lgpio` or `picamera2` is installed, and `run.sh` sets
-`GPIOZERO_PIN_FACTORY=lgpio` automatically. the camera uses 4 cpu threads (set in `camera.py` as `THREADS`).
+`GPIOZERO_PIN_FACTORY=lgpio` automatically. the models use 4 cpu threads (set in `detect.py` as `THREADS`).
 
-the pi camera goes through `picamera2` (apt only, `python3-picamera2`), because OpenCV's `VideoCapture` can't read
-it on current pi os. `picam.py` hides the difference: it uses the pi camera if libcamera sees one, otherwise a
-normal webcam, and both hand `camera.py` the same BGR frames. if `.venv` was made before you installed
-`python3-picamera2`, rebuild it with `./setup.sh --fresh` so it can see it.
+the pi camera goes through `picamera2` (apt only, `python3-picamera2`, which brings `python3-av` for the clips),
+because OpenCV's `VideoCapture` can't read it on current pi os. `picam.py` hides the difference: it uses the pi
+camera if libcamera sees one (`pi_camera.py`), otherwise a normal webcam, and both hand `camera.py` the same BGR
+frames and mp4 clips. if `.venv` was made before you installed `python3-picamera2`, rebuild it with
+`./setup.sh --fresh` so it can see it.
+
+the camera runs whenever the alarm is armed. most frames only get a cheap "did anything move" check, and yolo runs
+when something did (at most 3 times a second) or every 5 s anyway. measured on the pi 4 (armed, 25 min, nothing
+moving): the alarm takes 25% of one core, the whole pi 7%, and it stayed at 49-52 C. worst case (yolo nonstop for
+10 min, like someone moving around the whole time): 110% of one core, 28% of the pi, 56-61 C. never throttled
+(that starts at 80 C).
 
 phone notifications go through [ntfy](https://ntfy.sh). install the app, subscribe
 to a long random topic, and set it before running (without `NTFY_TOPIC` nothing gets sent to your phone):
@@ -130,7 +156,8 @@ imported. to try a part on its own, from `src`:
 |---|---|
 | `python3 test_card_reader.py [--button-pin N]` | the rfid reader + card list, with a button (or Enter) to add/remove cards |
 | `python3 test_thermal.py [--delay N]` | live thermal readings, shows why it does or does not trip |
-| `python3 test_camera.py` | one camera check, saves `detection.jpg` if it sees a person |
+| `python3 test_camera.py [--seconds N]` | the camera on its own: says when it sees a person, then saves a clip and `detection.jpg` |
+| `python3 test_alarm.py [--clip x.mp4]` | the whole alarm with a pretend thermal sensor: Enter (or `kill -USR1`) is a trip. `--clip` makes the check use that video instead of the camera's |
 | `python3 test_notif.py` | sends test notifications to your phone |
 | `python3 test_dashboard.py` | the dashboard against a fake alarm (no pi needed) |
 | `python3 test_link.py [--slow N] [--no-push]` | the link to the dashboard server, with a fake alarm (see below) |
@@ -179,18 +206,28 @@ or run it by hand with `./run.sh server`. settings are environment variables, al
 | `CONTROL_PORT` / `PUBLIC_PORT` | default 5055 / 8055 |
 | `CONTROL_HOST` | address(es) for the control side, comma separated. default: the pi's tailscale ones |
 | `SERVER_DATA` | the file it saves the last state + commands to. default `server/server.json` (gitignored) |
+| `SERVER_CLIPS` | where the alarm's clips and the check results go. default `server/clips/` (gitignored, the newest 30) |
+| `NTFY_TOPIC` etc. | the same as the alarm's (see above): the server sends the intruder notification when its check says so. use the same topic |
+
+and on the alarm (pi-system), next to `NTFY_TOPIC`:
+
+| environment variable | what it does |
+|---|---|
+| `SERVER_URL` | the dashboard server. default `http://pi-server:5055` |
+| `VERDICT_DEADLINE` | seconds after a trigger to wait for the server's answer. default 15 (it takes about 9) |
 
 the page is just `server/page/` (html, css, js). it's read on every request, so edit it however you
 like, no restart, just reload. the server only cares about the api, which the page gets everything from:
 
 | route | what it does |
 |---|---|
-| `GET /api/v1/state` | `alarm` (state, version, time, and on the control side the `log`), `reachable`, `last_seen`, `control` (false on the public side) and, control side only, `commands` |
+| `GET /api/v1/state` | `alarm` (state, version, time, and on the control side the `log`), `reachable`, `last_seen`, `elevations` (the checks: the public side only gets when, what, and the answer), `control` (false on the public side) and, control side only, `commands` |
 | `POST /api/v1/commands` | `{"action": "arm"}` or `"disarm"`. control side only, answers 202 straight away |
+| `POST /api/v1/elevations` ... | the checks. control side only, see `server/web.py` and `server/elevations.py` |
 
-the alarm isn't connected to the server yet (that's next). to try the server now, run the fake alarm
-on pi-system: `./run.sh test_link.py`, then use the page. Enter (or `kill -USR1`) flips it like a card.
-the alarm's side of the connection is `src/link.py`, which the real alarm will use.
+the alarm (`main.py`) connects to the server by itself (`src/link.py`). to try the server without the
+alarm, run the fake one on pi-system instead: `./run.sh test_link.py`. Enter (or `kill -USR1`) flips it
+like a card.
 
 to go back to how things were before the server: `git switch main` (or the `pre-server` tag), and
 `server/install_service.sh --remove` on pi-server.
@@ -221,8 +258,11 @@ moved to `src/cards.json.bad` and the list starts empty.
 | `src/rfid.py` | the card side: allowed list, scan loop, accept/reject/add/remove |
 | `src/mfrc522.py` | low level rc522 driver (spi registers, reading a card's uid) |
 | `src/thermal.py` | amg8833 thermal sensor, reports a trip when something warm moves |
-| `src/camera.py` | yolo person detection (onnxruntime), reports confirm/clear |
-| `src/picam.py` | opens the pi camera (picamera2) or a webcam (opencv), same interface for both |
+| `src/camera.py` | the camera while armed: keeps the last few seconds of video, looks for people, records clips |
+| `src/picam.py` | the camera itself: the pi camera (`pi_camera.py`, picamera2) or a webcam (opencv), same interface for both |
+| `src/pi_camera.py` | the pi camera: hardware video encoding and the buffer of the seconds before a trigger |
+| `src/detect.py` | yolo object detection (onnxruntime), used by the camera and the server |
+| `src/elevate.py` | a check of a trigger: sends the clip to the server and waits for its answer (or gives up) |
 | `src/clock.py` | weekly arming schedule (saved in `schedule.json`). sleeps until the next window start/end and gets woken when the schedule is edited |
 | `src/output.py` | siren, and the rgb led (alert blinking, scan flashes) |
 | `src/notif.py` | ntfy phone notifications + the dashboard's notification log |
@@ -233,9 +273,13 @@ moved to `src/cards.json.bad` and the list starts empty.
 | `server/store.py` | what it remembers: the alarm's newest state and the arm/disarm commands (saved to `server/server.json`) |
 | `server/sync.py` | its one thread that talks to the alarm: pushes commands, checks the state every minute |
 | `server/web.py` | the public (read-only) and control apps |
+| `server/elevations.py` | the checks: one at a time, their answers, and who sends the notification |
+| `server/inference.py` | the check itself: yolo11s on 8 frames of a clip |
+| `server/jsonfile.py` | saving the server's json files safely |
 | `server/page/` | the server's page. edit it while it runs |
 | `server/install_service.sh` | installs the server as a systemd user service |
-| `camera_detection/` | the yolo11n.onnx model used by the camera |
+| `camera_detection/` | the yolo models: yolo11n (the alarm's camera) and yolo11s (the server) |
+| `clips/` | the alarm's own copies of its newest 20 clips (gitignored) |
 | `media/` | the siren sound |
 | `tests/` | regression tests with fake hardware |
 
@@ -267,8 +311,11 @@ and mistakes get caught while you type. when you add or change code:
 
 ## when things go wrong
 
-- **camera can't verify** (webcam won't open, no frames, a crash): no alert goes out. it's written to the
-  dashboard log as "Camera could not verify: ..." (the same problem at most once a minute)
+- **camera broken** (won't open, no frames, a crash): it never sets anything off, it's written to the dashboard
+  log (the same problem at most once a minute), and a thermal trip still gets checked as far as it can: with no
+  clip it ends in the quiet heads-up ("the camera isn't working")
+- **dashboard server down or slow**: the alarm still works and decides on its own (see "the check" above). it
+  pushes its state again once the server is back
 - **thermal sensor can't be read, or the room never holds still for a minute**: also written to the dashboard
   log, once per problem
 - the thermal motion settings (`MOTION_THRESHOLD_C`, `MIN_PIXELS_CHANGED` in `thermal.py`) were tuned on the real sensor
@@ -277,4 +324,6 @@ and mistakes get caught while you type. when you add or change code:
 
 - the rfid reader (both `mfrc522.py` and `rfid.py`), the new events and the cleanup code are written but have not been tested on the pi yet
 - add/remove card events are logged but don't flash the led yet
-- the thermal and camera timing/thresholds are tested against fake sensors only. the real numbers (jitter, how fast yolo runs, how long the webcam takes to open) need checking on the pi
+- the thermal thresholds are tested against fake sensors only
+- the camera's person detection and the server's check were tested on the pis with sample videos (a person, a room
+  with nobody, cats), not yet with a real person walking in front of the camera

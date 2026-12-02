@@ -12,6 +12,7 @@
 #   src/schedule.json      the arming schedule
 #   src/detection.jpg      the last photo from test_camera.py
 #   server/server.json     the dashboard server's last alarm state and commands
+#   clips/, server/clips/  recorded clips (the alarm's and the server's)
 #
 # always removed (regenerated automatically):
 #   __pycache__/ folders, and leftover *.tmp files from saving cards/schedule
@@ -90,6 +91,8 @@ ask_remove "$ROOT/src/cards.json" "allowed cards, deleting locks everyone out"
 ask_remove "$ROOT/src/schedule.json" "arming schedule"
 ask_remove "$ROOT/src/detection.jpg" "last photo from test_camera.py"
 ask_remove "$ROOT/server/server.json" "dashboard server's last alarm state and commands"
+ask_remove "$ROOT/clips" "the alarm's recorded clips"
+ask_remove "$ROOT/server/clips" "the server's copies of the clips, and the check results"
 
 if [ "$DRY" = 1 ]; then
     echo "(dry run: nothing was removed)"
