@@ -20,7 +20,9 @@ the steps, all in the check's thread (the alarm never waits on the network):
 
 settings (environment variables):
     SERVER_URL        the server, same as link.py. default http://pi-server:5055
-    VERDICT_DEADLINE  s after the trigger to wait for a verdict. default 20
+    VERDICT_DEADLINE  s after the trigger to wait for a verdict. default 15. measured on the
+                      pis: a verdict comes 8.4 to 9.1 s after the trigger (4 s of clip after
+                      it, then about 4.3 s for yolo11s on the pi 5)
 """
 
 from __future__ import annotations
@@ -38,8 +40,9 @@ import requests
 
 from link import SERVER_URL
 
-DEADLINE = float(os.environ.get("VERDICT_DEADLINE", "20"))
 AFTER_TRIGGER = 4.0 # s of clip after the trigger (the camera adds about 3 s from before it)
+MIN_DEADLINE = AFTER_TRIGGER + 2 # shorter, and the clip isn't even finished when it runs out
+DEADLINE = max(MIN_DEADLINE, float(os.environ.get("VERDICT_DEADLINE", "15")))
 POLL = 0.5 # s between "verdict yet?" questions
 LATE_WAIT = 60.0 # s after a fallback to still listen for a verdict
 UPLOAD_TRIES = 2 # a dead server shouldn't cost the whole deadline
@@ -85,6 +88,7 @@ class Check:
 
     def __post_init__(self) -> None:
         self.server_url = self.server_url.rstrip("/")
+        self.deadline = max(MIN_DEADLINE, self.deadline)
         self.started = time.monotonic() # the trigger
         self.started_at = time.time()
         self._cancelled = threading.Event()
@@ -197,13 +201,15 @@ class Check:
                 "local": self.saw_person()}
         error = ""
         for attempt in range(UPLOAD_TRIES):
-            if self.cancelled or time.monotonic() >= self.started + self.deadline:
+            left = self.started + self.deadline - time.monotonic()
+            if self.cancelled or left <= 0:
                 break
             try:
+                # a server that hangs mustn't hold us past the deadline
                 response = requests.post(
                     f"{self.server_url}/api/v1/elevations", data=path.read_bytes(),
                     headers={"Content-Type": "video/mp4", "X-Elevation": json.dumps(info)},
-                    timeout=(TIMEOUT, TIMEOUT * 3),
+                    timeout=(min(TIMEOUT, left), max(1.0, left)),
                 )
                 response.raise_for_status()
                 return str(response.json()["id"])

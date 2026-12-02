@@ -493,7 +493,7 @@ class CheckTests(TempDir):
         quiet = patch("builtins.print")
         quiet.start()
         self.addCleanup(quiet.stop)
-        for name, value in (("AFTER_TRIGGER", 0.1), ("POLL", 0.05)):
+        for name, value in (("AFTER_TRIGGER", 0.1), ("POLL", 0.05), ("MIN_DEADLINE", 0.2)):
             p = patch.object(elevate, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -545,6 +545,10 @@ class CheckTests(TempDir):
         self.assertTrue(check.result.late)
         self.assertTrue(check.result.intruder)
         self.assertEqual(self.notifier.sent, [])      # the server didn't: the alarm holds the claim
+
+    def test_deadline_is_never_shorter_than_the_clip(self) -> None:
+        check = elevate.Check(self.camera(), "thermal", on_done=lambda: None, deadline=0.05)
+        self.assertEqual(check.deadline, elevate.MIN_DEADLINE)
 
     def test_server_down_answers_fast(self) -> None:
         began = time.monotonic()

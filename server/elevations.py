@@ -42,6 +42,7 @@ Status = Literal["queued", "checking", "done", "failed", "cancelled"]
 STATUSES = ("queued", "checking", "done", "failed", "cancelled")
 Claim = Literal["server", "system", "cancelled"] | None
 TRIGGERS = ("thermal", "camera", "test")
+TRIGGER_NAMES = {"thermal": "thermal sensor", "camera": "camera", "test": "test"}
 
 
 class Job(TypedDict):
@@ -228,7 +229,7 @@ class Elevations:
               f"{', notifying' if notify else ''}{', late' if late else ''}")
         if notify:
             self.notifier.send(
-                f"Intruder detected ({'thermal sensor' if trigger == 'thermal' else 'camera'}). "
+                f"Intruder detected ({TRIGGER_NAMES.get(trigger, trigger)}). "
                 f"{verdict['description']} Checked by {verdict['device']} ({verdict['model']}).",
                 photo, priority="urgent")
 
