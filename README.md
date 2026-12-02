@@ -177,7 +177,7 @@ without it, and still has its own local dashboard (schedule, cards, photo) like 
 
 - `http://pi-server:5055` the full page with the arm/disarm button. only reachable over tailscale
 - `http://127.0.0.1:8055` the read-only copy, on the pi itself. **point cloudflared here and nowhere
-  else.** it has no routes that change anything, and it leaves out the log (it has card ids)
+  else.** it has no routes that change anything, and it leaves out the log (it has card ids) and the clips. it does show the last detection photo
 - the alarm pushes its state to the server whenever it changes, and the server also asks for it every
   60 s, so a lost push or a reboot can't leave the page wrong for long. arm/disarm from the page gets
   sent to the alarm right away, and if the alarm is down, again when it's back (a newer press replaces

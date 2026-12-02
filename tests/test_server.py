@@ -463,13 +463,15 @@ class ElevationRouteTests(TempDir):
         self.assertEqual(self.control.post("/api/v1/state", data=b"x" * (web.MAX_BODY + 1),
                                            content_type="application/json").status_code, 413)
 
-    def test_public_side_has_none_of_it(self) -> None:
+    def test_public_side_has_only_the_photo(self) -> None:
         job_id = self.upload(self.control).get_json()["id"]
         self.assertTrue(wait_for(lambda: self.jobs.view(job_id)["verdict"]))   # type: ignore[index]
         self.assertIn(self.upload(self.public).status_code, (404, 405))
-        for path in (f"/api/v1/elevations/{job_id}", f"/api/v1/elevations/{job_id}/photo.jpg",
-                     f"/api/v1/elevations/{job_id}/clip.mp4"):
+        for path in (f"/api/v1/elevations/{job_id}", f"/api/v1/elevations/{job_id}/clip.mp4"):
             self.assertEqual(self.public.get(path).status_code, 404)
+        with self.public.get(f"/api/v1/elevations/{job_id}/photo.jpg") as r: # the one thing it does serve
+            self.assertEqual(r.data, b"jpg")
+        self.assertEqual(self.public.get("/api/v1/elevations/nope/photo.jpg").status_code, 404)
         for action in ("claim-fallback", "cancel"):
             self.assertIn(self.public.post(f"/api/v1/elevations/{job_id}/{action}", json={}).status_code, (404, 405))
         shown = self.public.get("/api/v1/state").get_json()["elevations"][0]

@@ -71,17 +71,18 @@ async function refresh() {
 
   drawChecks(s.elevations || [], s.control);
 
+  drawPhoto((s.elevations || []).find(j => j.status === "done"), s.control);
+
   document.querySelectorAll(".control-only").forEach(el => { el.hidden = !s.control; });
   if (!s.control) return;
   fill($("notes"), ((alarm && alarm.log) || []).map(n => [when(n.time), n.message, n.kind === "info" ? "info" : n.ok ? "sent" : "FAILED"]));
   fill($("commands"), s.commands.map(c => [when(c.created), c.action, c.status]));
-  drawPhoto((s.elevations || []).find(j => j.status === "done"));
 }
 
-// the photo of the newest finished check (the frame the server picked, with its boxes). control side
-// only: the public side never gets photos. the picture is only reloaded when the newest check changes
+// the photo of the newest finished check (the frame the server picked, with its boxes), on both
+// sides. the picture is only reloaded when the newest check changes
 let shownJob = null;
-function drawPhoto(job) {
+function drawPhoto(job, control) {
   const id = job ? job.id : "";
   if (id === shownJob) return;
   shownJob = id;
@@ -93,12 +94,12 @@ function drawPhoto(job) {
   img.alt = "last detection";
   img.onerror = () => { box.textContent = "No photo"; };
   const caption = document.createElement("div");
-  caption.textContent = when(job.triggered) + (job.verdict.intruder ? ": intruder" : ": no intruder");
+  caption.textContent = when(job.triggered) + ((control ? job.verdict.intruder : job.intruder) ? ": intruder" : ": no intruder");
   box.append(img, caption);
 }
 
 // each check of a trigger (see the server's elevations.py). the public side only gets
-// when, what, and the answer: no photos, clips or descriptions
+// when, what, and the answer: no clips or descriptions (the last photo is shown separately)
 const WHO = {server: "server notified you", system: "the alarm notified you", cancelled: "called off"};
 function verdictText(j, control) {
   if (j.status === "queued" || j.status === "checking") return "checking...";

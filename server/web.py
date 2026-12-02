@@ -13,6 +13,7 @@ routes, both apps:
     GET  /<file>                 anything else in page/ (css, js)
     GET  /api/v1/state           cached alarm state + whether the alarm is reachable.
                                  public: state name and version only, no log
+    GET  /api/v1/elevations/<id>/photo.jpg   the picture of a check (public too)
 control app only:
     POST /api/v1/state           the alarm pushing its state (newer wins, see store.py).
                                  also sends a waiting command right away
@@ -24,7 +25,7 @@ control app only:
     GET  /api/v1/elevations/<id>                  the job (its verdict once there is one)
     POST /api/v1/elevations/<id>/claim-fallback   the alarm gave up waiting: may it notify?
     POST /api/v1/elevations/<id>/cancel           the alarm was disarmed: nobody notifies
-    GET  /api/v1/elevations/<id>/photo.jpg, clip.mp4
+    GET  /api/v1/elevations/<id>/clip.mp4
 (see elevations.py for how the checks and the notification claim work)
 
 the page is read from disk on every request, so it can be edited (or replaced) while
@@ -83,6 +84,19 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool,
         if control and devices is not None:
             view["inference"] = devices.view() # where checks run: the helpers and their health
         return jsonify(view)
+
+    if elevations is not None:
+        photos = elevations
+
+        # both sides: the picture of a check (read-only, the public page shows it too)
+        @app.get("/api/v1/elevations/<job_id>/photo.jpg")
+        def elevation_photo(job_id: str) -> ResponseReturnValue:
+            if photos.view(job_id) is None: # also keeps job_id from being a path
+                abort(404)
+            path = photos.photo_path(job_id)
+            if not path.is_file():
+                abort(404)
+            return send_file(path, max_age=0)
 
     if not control:
         return app
@@ -156,11 +170,11 @@ def create_app(store: Store, sync: Sync, page_dir: Path, control: bool,
         job = jobs.cancel(job_id)
         return (jsonify(job), 200) if job is not None else (jsonify(error="no such job"), 404)
 
-    @app.get("/api/v1/elevations/<job_id>/<any('photo.jpg', 'clip.mp4'):name>")
-    def elevation_file(job_id: str, name: str) -> ResponseReturnValue:
+    @app.get("/api/v1/elevations/<job_id>/clip.mp4")
+    def elevation_clip(job_id: str) -> ResponseReturnValue:
         if jobs.view(job_id) is None: # also keeps job_id from being a path
             abort(404)
-        path = jobs.photo_path(job_id) if name == "photo.jpg" else jobs.clip_path(job_id)
+        path = jobs.clip_path(job_id)
         if not path.is_file():
             abort(404)
         return send_file(path, max_age=0)
